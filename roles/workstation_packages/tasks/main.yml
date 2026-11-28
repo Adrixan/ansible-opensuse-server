@@ -25,6 +25,31 @@
   changed_when: (workstation_packages_locks.stdout | from_json).changed
   failed_when: workstation_packages_locks.rc != 0
 
+- name: List the firewalld zones that still open a service of a dropped app
+  ansible.builtin.shell: |
+    set -o pipefail
+    command -v firewall-cmd >/dev/null || exit 0
+    for zone in $(firewall-cmd --permanent --get-zones); do
+      for svc in {{ workstation_packages_firewalld_absent | map('quote') | join(' ') }}; do
+        if firewall-cmd --permanent --zone="$zone" --query-service="$svc" >/dev/null 2>&1; then echo "$zone $svc"; fi
+      done
+    done
+  args:
+    executable: /bin/bash
+  register: workstation_packages_fw_open
+  changed_when: false
+  check_mode: false
+  when: workstation_packages_firewalld_absent | length > 0
+
+- name: Close the firewalld services of dropped apps
+  ansible.posix.firewalld:
+    zone: "{{ item.split(' ')[0] }}"
+    service: "{{ item.split(' ')[1] }}"
+    permanent: true
+    immediate: true
+    state: disabled
+  loop: "{{ workstation_packages_fw_open.stdout_lines | default([]) }}"
+
 - name: Align packages and Flatpaks with {{ workstation_packages_align_source }}
   ansible.builtin.command:
     argv: >-
