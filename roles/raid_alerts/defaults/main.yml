@@ -1,0 +1,6 @@
+---
+# raid_alerts: md RAID events and a daily array state check go to a Healthchecks check (Peter, 2026-11-28:
+# mdadm reported the degraded /home array of schulpc only as local root mail, which nobody read).
+# Ping URL from the controller environment (env.local HC_URL_RAID_<HOST>), never in git.
+raid_alerts_hc_url: ""
+raid_alerts_state_on_calendar: "*-*-* 07:45:00"

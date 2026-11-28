@@ -46,6 +46,7 @@ enable_journald: false
 enable_virtualbox: false
 enable_pocket_newspaper: false
 enable_offline_vault: false
+enable_raid_alerts: false
 
 # Docker group members (docker role); grants root-equivalent access
 docker_users:

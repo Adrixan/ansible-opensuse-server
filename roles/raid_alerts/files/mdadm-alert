@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# mdadm-alert: alert program for `mdadm --monitor` (raid_alerts) and the daily array state check.
+#   mdadm-alert <event> <md device> [component]   called by mdadm on an event
+#   mdadm-alert --state                           daily: green only while every array is complete
+# Pings the Healthchecks URL from /etc/raid-alerts.conf: /fail with the event or the degraded arrays,
+# the plain URL when all arrays are complete; TestMessage goes to /log.
+set -uo pipefail
+export PATH=${MDADM_ALERT_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+HC_URL=""
+CONF=${MDADM_ALERT_CONF:-/etc/raid-alerts.conf}
+MDSTAT=${MDSTAT:-/proc/mdstat}
+# shellcheck source=/dev/null
+[[ -r $CONF ]] && . "$CONF"
+ping_hc() { # ping_hc <suffix|""> <body>
+  [[ -n $HC_URL ]] || { logger -t mdadm-alert "no HC_URL: $2"; return 0; }
+  curl -fsS -m 15 --retry 3 -o /dev/null --data-binary "$2" "${HC_URL}${1:+/$1}" || logger -t mdadm-alert "ping failed: $2"
+}
+degraded() { # prints one line per array with a missing or failed member
+  awk '/^md[0-9]+ :/ {dev=$1; line=$0} /\[[U_]+\]/ { if ($0 ~ /_/ || line ~ /\(F\)/) print dev": "line" "$NF }' "$MDSTAT"
+}
+host=$(uname -n)
+if [[ ${1:-} == --state ]]; then
+  bad=$(degraded)
+  if [[ -n $bad ]]; then ping_hc fail "$host: degraded md array(s):
+$bad
+$(cat "$MDSTAT")"; exit 1; fi
+  ping_hc "" "$host: all md arrays complete"; exit 0
+fi
+event=${1:-unknown} dev=${2:-} comp=${3:-}
+logger -t mdadm-alert "event $event on $dev ${comp}"
+case $event in
+  TestMessage) ping_hc log "$host: mdadm test event for $dev" ;;
+  NewArray|RebuildStarted|RebuildFinished|SpareActive|RebuildNN|Rebuild*) "$0" --state ;;
+  *) ping_hc fail "$host: mdadm event $event on $dev ${comp}
+$(cat "$MDSTAT")" ;;
+esac
