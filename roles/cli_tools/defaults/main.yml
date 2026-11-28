@@ -29,6 +29,11 @@ cli_packages:
   - php-composer2
   # tldr pages client (replaces the npm tldr, 2026-11-18)
   - tealdeer
+  # Mail backup (~/bin/sync_and_expunge_mail.sh): isync needs a SASL mechanism plugin to log in; removing the
+  # plugins with the libraries of cleanup round 2 (2026-11-18) broke it ("No worthy mechs found")
+  - isync
+  - cyrus-sasl
+  - cyrus-sasl-plain
 
 npm_global_packages: []
 # Removed on Peter's review (2026-11-18); uninstalled where present

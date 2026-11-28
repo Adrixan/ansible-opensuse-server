@@ -28,6 +28,9 @@
     name: "{{ item }}"
     extra_args: "--break-system-packages"
   loop: "{{ pip_cli_packages }}"
+  # The system Python (the pip module needs its `packaging`; Ansible itself may run from a uv Python without it)
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
 
 - name: Uninstall retired pip CLI tools
   ansible.builtin.pip:
@@ -35,6 +38,8 @@
     state: absent
     extra_args: "--break-system-packages"
   when: pip_cli_retired | length > 0
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
 
 # tintin++ was built from source here until Peter dropped it (cleanup round 3, 2026-11-18)
 - name: Remove the retired tintin++ build
