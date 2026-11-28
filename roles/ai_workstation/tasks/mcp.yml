@@ -185,7 +185,6 @@
     NEXTCLOUD_USERNAME: "{{ ai_workstation_nextcloud_username }}"
     NEXTCLOUD_PASSWORD: "{{ ai_workstation_nextcloud_password }}"
     DRAGTOKENS_API_KEY: "{{ ai_workstation_dragtokens_api_key }}"
-    NASA_API_KEY: "{{ ai_workstation_nasa_api_key }}"
   register: ai_workstation_yadm_alt
   changed_when: "'CHANGED' in ai_workstation_yadm_alt.stdout"
   no_log: true
@@ -324,9 +323,6 @@
 
 - name: Remove what retired workstation roles installed (travel stack, educator role)
   ansible.builtin.import_tasks: retired.yml
-
-- name: Install the Thunderbird MCP bridge
-  ansible.builtin.import_tasks: thunderbird_mcp.yml
 
 - name: Keep ~/code in step with the other workstations
   ansible.builtin.import_tasks: code_sync.yml

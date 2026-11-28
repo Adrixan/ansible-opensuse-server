@@ -45,7 +45,6 @@ ai_workstation_mcp_npm_packages:
   - "@modelcontextprotocol/server-memory"
 ai_workstation_mcp_npm_state: latest
 ai_workstation_mcp_uv_tools:
-  - { name: markitdown-mcp }
   - { name: nextcloud-mcp-server }
   - { name: arxiv-mcp-server }
   - { name: zotero-mcp-server }
@@ -69,9 +68,6 @@ ai_workstation_mcp_uv_tools:
     overrides: ["certifi>=2026.10.18", "setuptools>=84.1.0"]
   # stdio-to-HTTP bridge behind the shared MCP services (tasks/mcp_shared.yml)
   - { name: mcp-proxy }
-  # PyPI stops at 0.3.5; releases continue on GitHub, so the tool follows the latest GitHub release tag
-  - name: mcp-youtube-transcript
-    github_release: jkawamoto/mcp-youtube-transcript
   # Taxuspt/garmin_mcp: the only release (0.1.0) predates the tool filter and PyPI's garmin-mcp is an
   # unrelated project, so this installs a reviewed commit. Commit pin because the server holds a token
   # for the whole Garmin account and git sources bypass the 24 h cooldown; it stays pinned and is bumped
@@ -95,18 +91,6 @@ ai_workstation_mcp_node_servers:
   - name: cf
     package: cf
     bin: cf
-  # Google Cloud: all of gcloud, limited only by the active account's IAM, plus logs, metrics and traces
-  # Both ship a self-contained dist/bundle.js with their own zod 3 (GHSA for zod <4.6.6, no fixed release
-  # upstream). The overrides satisfy npm audit but do not change the bundled copy: remove them once
-  # Google rebuilds. Input only comes from local agents over loopback; Peter accepted this on 2026-10-31.
-  - name: gcloud
-    package: "@google-cloud/gcloud-mcp"
-    bin: gcloud-mcp
-    overrides: { zod: latest }
-  - name: gcloud-observability
-    package: "@google-cloud/observability-mcp"
-    bin: observability-mcp
-    overrides: { zod: latest, minimatch: latest, glob: latest, rimraf: latest }
   - name: openalex
     package: "@cyanheads/openalex-mcp-server"
     bin: openalex-mcp-server
@@ -137,9 +121,6 @@ ai_workstation_mcp_node_servers:
       tree-sitter-python: true
       tree-sitter-typescript: true
       "@arabold/docs-mcp-server": false
-  - name: nasa
-    package: "@programcomputer/nasa-mcp-server"
-    bin: nasa-mcp-server
   - name: ris-austria
     package: "@cyanheads/ris-austria-mcp-server"
     bin: ris-austria-mcp-server
@@ -178,21 +159,12 @@ ai_workstation_web_plugin_skills:
     package: chrome-devtools-mcp
     skills: [chrome-devtools, chrome-devtools-cli, a11y-debugging, debug-optimize-lcp, memory-leak-debugging,
              cookie-debugging, troubleshooting]
-# Thunderbird MCP from its latest GitHub release: the Node bridge (no dependencies) from the release
-# tag, the add-on (.xpi, verified against the release digest) next to it for a manual install in
-# Thunderbird
-ai_workstation_thunderbird_mcp: true
-ai_workstation_thunderbird_mcp_repo: TKasperczyk/thunderbird-mcp
-ai_workstation_thunderbird_mcp_dir: "{{ ai_workstation_mcp_node_dir }}/thunderbird-mcp"
-ai_workstation_thunderbird_mcp_files: [mcp-bridge.cjs, package.json]
 # Lighthouse, the accessibility scanner and Playwright hard-code --no-sandbox; this wrapper drops it
 ai_workstation_mcp_chromium: /usr/local/libexec/mcp-chromium-sandboxed
 # Grounded Docs: version-matched documentation index, one loopback HTTP server for all sessions
 ai_workstation_docs_mcp: true
 ai_workstation_docs_mcp_port: 6280
 ai_workstation_docs_mcp_store: "{{ ai_workstation_user_home }}/.local/share/docs-mcp-server"
-# Free API key (api.nasa.gov); NASA falls back to the public DEMO_KEY
-ai_workstation_nasa_api_key: "{{ lookup('env', 'NASA_API_KEY') | default('', true) }}"
 # Phở Research Tools (reference verification, retractions, PRISMA 2020) served on loopback only.
 # Upstream ships no package or releases; the role follows the default branch, updates the dependency
 # tree to the latest versions its ranges allow and audits it.
@@ -263,7 +235,6 @@ ai_workstation_mcp_shared_servers:
     command: /usr/local/bin/mcp-server-memory
     env: { MEMORY_FILE_PATH: "{{ ai_workstation_mcp_memory_dir }}/mcp-memory.jsonl" }
   - { name: fetch, command: "{{ ai_workstation_user_home }}/.local/bin/mcp-server-fetch" }
-  - { name: markitdown, command: "{{ ai_workstation_user_home }}/.local/bin/markitdown-mcp" }
   - name: arxiv
     command: "{{ ai_workstation_user_home }}/.local/bin/arxiv-mcp-server"
     args: ["--storage-path", "{{ ai_workstation_user_home }}/Obsidian/Ph.D./Papers/arxiv"]
@@ -282,10 +253,6 @@ ai_workstation_mcp_shared_servers:
     env: { MCP_TRANSPORT_TYPE: stdio, MCP_LOG_LEVEL: error }
   - { name: lighthouse, command: /usr/local/bin/lighthouse-mcp-server }
   - { name: accessibility, command: /usr/local/bin/accessibility-scanner-mcp }
-  # Without a key from ~/.config/ai/env the server uses the public DEMO_KEY
-  - name: nasa
-    command: /usr/local/bin/nasa-mcp-server
-    default_env: { NASA_API_KEY: DEMO_KEY }
   - name: wikipedia
     command: "{{ ai_workstation_user_home }}/.local/bin/wikipedia-mcp"
     args: ["--language", "en"]
@@ -294,8 +261,6 @@ ai_workstation_mcp_shared_servers:
     env: { DDG_SAFE_SEARCH: MODERATE }
   - { name: ris-austria, command: /usr/local/bin/ris-austria-mcp-server }
   - { name: eur-lex, command: /usr/local/bin/eur-lex-mcp-server }
-  - { name: youtube-transcript, command: "{{ ai_workstation_user_home }}/.local/bin/mcp-youtube-transcript" }
-  - { name: thunderbird, command: /usr/local/bin/thunderbird-mcp }
   # Skipped until `garmin-mcp-auth` has stored the tokens (interactive: password and MFA code)
   - name: garmin
     command: "{{ ai_workstation_user_home }}/.local/bin/garmin-mcp"
@@ -313,23 +278,14 @@ ai_workstation_mcp_shared_servers:
     command: "{{ ai_workstation_user_home }}/.local/bin/fa"
     args: [mcp]
     requires_path: ["{{ ai_workstation_user_home }}/.config/file-accountant/config.json"]
-  # The cloud servers start only once their dedicated keys exist and use their own credentials, not an
-  # admin login on this machine: `oci` reads the DEFAULT profile, the gcloud servers a separate
-  # CLOUDSDK_CONFIG. Peter gave these identities full read/write on 2026-10-31, despite the
-  # `claude-readonly` name. Restart mcp-shared after changing the keys.
+  # The cloud server starts only once its dedicated key exists and uses its own credentials, not an
+  # admin login on this machine: `oci` reads the DEFAULT profile. Peter gave this identity full
+  # read/write on 2026-10-31, despite the `claude-readonly` name. Restart mcp-shared after changing the key.
   - name: oci
     command: "{{ ai_workstation_user_home }}/.local/bin/oracle.oci-cloud-mcp-server"
     requires_path: ["{{ ai_workstation_user_home }}/.oci/claude-readonly.pem"]
     env: { OCI_CONFIG_PROFILE: DEFAULT }
-  - name: gcloud
-    command: /usr/local/bin/gcloud-mcp
-    requires_path: ["{{ ai_workstation_user_home }}/.config/gcloud-readonly/claude-readonly.json"]
-    env: { CLOUDSDK_CONFIG: "{{ ai_workstation_user_home }}/.config/gcloud-readonly" }
-  - name: gcloud-observability
-    command: /usr/local/bin/observability-mcp
-    requires_path: ["{{ ai_workstation_user_home }}/.config/gcloud-readonly/claude-readonly.json"]
-    env: { GOOGLE_APPLICATION_CREDENTIALS: "{{ ai_workstation_user_home }}/.config/gcloud-readonly/claude-readonly.json" }
-# Google Cloud CLI for the gcloud MCP server: upstream tarball (no openSUSE package)
+# Google Cloud CLI (Peter's own logins, the Search Console token): upstream tarball (no openSUSE package)
 ai_workstation_gcloud_dir: /opt/google-cloud-sdk
 ai_workstation_gcloud_url: https://dl.google.com/dl/cloudsdk/channels/rapid/google-cloud-sdk.tar.gz
 ai_workstation_gcloud_cooldown_seconds: 86400
@@ -480,12 +436,19 @@ ai_workstation_claude_rc_autostart: true
 # for development (code roles), not as services.
 # Dropped on Peter's review of the role packages (2026-11-18): Serena, the git and docker MCP servers (uv),
 # Excalidraw and draw.io (Node); no MCP calls in the 60 days before.
-ai_workstation_retired_uv_tools: [oebb-mcp-server, openroute-mcp, serena-agent, mcp-server-docker, mcp-server-git]
+# Dropped in the consolidation of 2026-11-28 (Peter, C1: 2 calls or fewer in 30 days): markitdown,
+# youtube-transcript, gcloud, gcloud-observability, nasa, thunderbird (the bridge and the add-on file).
+ai_workstation_retired_uv_tools: [oebb-mcp-server, openroute-mcp, serena-agent, mcp-server-docker, mcp-server-git,
+                                  markitdown-mcp, mcp-youtube-transcript]
 ai_workstation_retired_node_servers:
   - { name: open-meteo, bin: open-meteo-mcp-server }
   - { name: excalidraw, bin: mcp-excalidraw-server }
   - { name: drawio, bin: drawio-mcp }
   - { name: obsidian-hybrid-search, bin: obsidian-hybrid-search }    # cleanup round 3, 2026-11-18
+  - { name: gcloud, bin: gcloud-mcp }
+  - { name: gcloud-observability, bin: observability-mcp }
+  - { name: nasa, bin: nasa-mcp-server }
+  - { name: thunderbird-mcp, bin: thunderbird-mcp }
 ai_workstation_retired_claude_plugins: [workstation-travel]
 # Role confs removed from ~/.config/claude-rc while their server is not running (a running one is reported)
 ai_workstation_claude_rc_retired_servers: [travel, educator]
