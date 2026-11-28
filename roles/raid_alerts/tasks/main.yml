@@ -1,0 +1,58 @@
+---
+- name: Require the Healthchecks ping URL
+  ansible.builtin.assert:
+    that: raid_alerts_hc_url is match('^https://')
+    fail_msg: "raid_alerts_hc_url is empty: export HC_URL_RAID_<HOST> (env.local) before the run"
+    quiet: true
+
+- name: Install the alert program
+  ansible.builtin.copy:
+    src: mdadm-alert
+    dest: /usr/local/sbin/mdadm-alert
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the ping URL
+  ansible.builtin.copy:
+    dest: /etc/raid-alerts.conf
+    content: "HC_URL={{ raid_alerts_hc_url | quote }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+
+# openSUSE's mdmonitor turns /etc/sysconfig/mdadm into its --program and --mail options
+- name: Point mdmonitor at the alert program instead of local mail
+  ansible.builtin.lineinfile:
+    path: /etc/sysconfig/mdadm
+    regexp: "^{{ item.key }}="
+    line: '{{ item.key }}="{{ item.value }}"'
+  loop:
+    - { key: MDADM_PROGRAM, value: /usr/local/sbin/mdadm-alert }
+    - { key: MDADM_MAIL, value: "" }
+  notify: Restart mdmonitor
+
+- name: Install the daily state check
+  ansible.builtin.copy:
+    src: raid-state.service
+    dest: /etc/systemd/system/raid-state.service
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install the daily state timer
+  ansible.builtin.template:
+    src: raid-state.timer.j2
+    dest: /etc/systemd/system/raid-state.timer
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable the daily state timer
+  ansible.builtin.systemd_service:
+    name: raid-state.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"

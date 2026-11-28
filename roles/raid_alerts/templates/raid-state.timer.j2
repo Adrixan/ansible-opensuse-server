@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Daily md RAID state check
+
+[Timer]
+OnCalendar={{ raid_alerts_state_on_calendar }}
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily md RAID state check (Healthchecks)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mdadm-alert --state
+# A degraded array exits 1: the unit shows failed, and Healthchecks already got the /fail ping
+SuccessExitStatus=1

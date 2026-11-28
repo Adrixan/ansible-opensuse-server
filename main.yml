@@ -249,3 +249,9 @@
         name: offline_vault
       when: enable_offline_vault | default(false) | bool
       tags: [offline_vault]
+
+    - name: Include raid_alerts role
+      ansible.builtin.include_role:
+        name: raid_alerts
+      when: enable_raid_alerts | default(false) | bool
+      tags: [raid_alerts]
