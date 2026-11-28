@@ -10,6 +10,15 @@
     mode: '0755'
   register: ai_workstation_mcp_shared_launcher_file
 
+- name: Install the on-demand starter for HTTP backends (docs, Phở)
+  ansible.builtin.copy:
+    src: mcp-lazy-http.py
+    dest: /usr/local/libexec/mcp-lazy-http
+    owner: root
+    group: root
+    mode: '0755'
+  register: ai_workstation_mcp_lazy_file
+
 - name: Ensure the shared MCP config directory exists
   ansible.builtin.file:
     path: "{{ ai_workstation_mcp_shared_dir }}"
@@ -69,16 +78,17 @@
     state: "{{ 'restarted' if (_own_files_changed or _servers_updated or _newly_startable | length > 0) else 'started' }}"
     daemon_reload: true
   vars:
-    _own_files_changed: "{{ ai_workstation_mcp_shared_launcher_file.changed or ai_workstation_mcp_shared_config.changed or ai_workstation_mcp_shared_unit.changed }}"
+    _own_files_changed: "{{ ai_workstation_mcp_shared_launcher_file.changed or ai_workstation_mcp_lazy_file.changed or ai_workstation_mcp_shared_config.changed or ai_workstation_mcp_shared_unit.changed }}"
     # Unserved servers whose required paths and command all exist now
     _newly_startable: >-
       {{ ai_workstation_mcp_shared_unserved | default([]) | map(attribute='name')
          | difference(ai_workstation_mcp_shared_paths.results | rejectattr('stat.exists') | map(attribute='item.0.name')) }}
-    # Upgraded uv tools or Node servers in this run (docs runs as its own service)
+    # Upgraded uv tools, Node servers or Phở in this run (a running on-demand backend keeps old code otherwise)
     _servers_updated: >-
       {{ (ai_workstation_uv_upgrade.changed | default(false))
-         or (ai_workstation_mcp_node_update.results | default([]) | rejectattr('item.item.name', 'in', ['docs'])
-             | selectattr('changed') | list | length > 0) }}
+         or (ai_workstation_mcp_node_update.results | default([]) | selectattr('changed') | list | length > 0)
+         or (ai_workstation_pho_checkout.changed | default(false)) or (ai_workstation_pho_entry.changed | default(false))
+         or (ai_workstation_pho_deps.changed | default(false)) }}
   become: true
   become_user: "{{ ai_workstation_user }}"
   environment:

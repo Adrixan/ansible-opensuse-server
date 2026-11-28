@@ -92,6 +92,20 @@ workstation_packages_absent:
   - xterm
   - yt-dlp-youtube-dl
   - Z-Library
+  # Cockpit web admin (Peter, 2026-11-28: removed from schulpc together with its tunnel route; m11x and xps13
+  # dropped it on 2026-11-18). All nine packages, so none of the plugins pulls the others back.
+  - cockpit
+  - cockpit-bridge
+  - cockpit-firewalld
+  - cockpit-networkmanager
+  - cockpit-packagekit
+  - cockpit-storaged
+  - cockpit-system
+  - cockpit-ws
+  - cockpit-ws-selinux
+
+# firewalld services of dropped apps: removed from the permanent config of every zone that still opens them
+workstation_packages_firewalld_absent: [cockpit]
 
 # Per-host additions (hosts file): apps dropped on one host only, removed and locked there (round 3: m11x
 # Discord, GameHub, File Roller, Filelight, transmission-gtk; xps13 transmission, CJK fonts, Cockpit remnants).

@@ -195,6 +195,8 @@ ai_workstation_ohs_syncthing_root: "{{ ai_workstation_user_home }}/Obsidian"
 # `default_env` applies only where ~/.config/ai/env leaves the variable unset.
 ai_workstation_mcp_shared: true
 ai_workstation_mcp_shared_port: 8790
+# Cached handshakes and tool lists of the on-demand backends (mcp-lazy-http)
+ai_workstation_mcp_lazy_cache_dir: "{{ ai_workstation_user_home }}/.cache/mcp-shared"
 ai_workstation_mcp_shared_dir: "{{ ai_workstation_user_home }}/.config/mcp-shared"
 ai_workstation_mcp_shared_launcher: /usr/local/libexec/mcp-shared-proxy.py
 ai_workstation_mcp_shared_python: "{{ ai_workstation_user_home }}/.local/share/uv/tools/mcp-proxy/bin/python"
@@ -281,6 +283,29 @@ ai_workstation_mcp_shared_servers:
   # The cloud server starts only once its dedicated key exists and uses its own credentials, not an
   # admin login on this machine: `oci` reads the DEFAULT profile. Peter gave this identity full
   # read/write on 2026-10-31, despite the `claude-readonly` name. Restart mcp-shared after changing the key.
+  # HTTP backends started on the first call and stopped after 30 min idle by mcp-lazy-http, which answers
+  # the handshake and tool lists from its cache (consolidation C9, Peter 2026-11-28: about 418 MB idle before)
+  - name: docs
+    command: /usr/bin/python3
+    args: ["-I", "/usr/local/libexec/mcp-lazy-http", "--name", "docs",
+           "--url", "http://127.0.0.1:{{ ai_workstation_docs_mcp_port }}/mcp",
+           "--cache", "{{ ai_workstation_mcp_lazy_cache_dir }}/docs.json",
+           "--busy-tool", "list_jobs", "--busy-regex", "(?i)\\b(running|queued)\\b", "--",
+           "/usr/local/bin/docs-mcp-server", "server", "--protocol", "http", "--host", "127.0.0.1",
+           "--port={{ ai_workstation_docs_mcp_port }}", "--store-path", "{{ ai_workstation_docs_mcp_store }}",
+           "--telemetry", "false", "--no-logo"]
+    requires_path: [/usr/local/bin/docs-mcp-server]
+  - name: pho-research
+    command: /usr/bin/python3
+    args: ["-I", "/usr/local/libexec/mcp-lazy-http", "--name", "pho-research",
+           "--url", "http://127.0.0.1:{{ ai_workstation_pho_port }}/mcp",
+           "--cache", "{{ ai_workstation_mcp_lazy_cache_dir }}/pho-research.json",
+           "--cwd", "{{ ai_workstation_pho_dir }}/apps/mcp",
+           "--env", "PHO_BIND_ADDRESS=127.0.0.1", "--env", "PORT={{ ai_workstation_pho_port }}",
+           "--env", "PUBLIC_URL=http://127.0.0.1:{{ ai_workstation_pho_port }}",
+           "--env", "QUOTA_ANON_VERIFICATIONS_PER_DAY=100000", "--env", "QUOTA_ANON_CALLS_PER_DAY=100000", "--",
+           "{{ ai_workstation_pho_dir }}/apps/mcp/node_modules/.bin/tsx", "src/local.ts"]
+    requires_path: ["{{ ai_workstation_pho_dir }}/apps/mcp/node_modules/.bin/tsx"]
   - name: oci
     command: "{{ ai_workstation_user_home }}/.local/bin/oracle.oci-cloud-mcp-server"
     requires_path: ["{{ ai_workstation_user_home }}/.oci/claude-readonly.pem"]
