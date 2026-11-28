@@ -73,6 +73,55 @@
     mode: '0755'
   loop: [pre.d, post.d]
 
+# cloudflared (hand-installed in /usr/local/bin) updates from a post hook with the 24 h cooldown instead of
+# its own cloudflared-update timer from `cloudflared service install` (consolidation C5, Peter 2026-11-28)
+- name: Check for a hand-installed cloudflared
+  ansible.builtin.stat:
+    path: /usr/local/bin/cloudflared
+  register: topgrade_nightly_cloudflared
+
+- name: Install the release cooldown helper
+  ansible.builtin.copy:
+    src: release-past-cooldown
+    dest: /usr/local/libexec/release-past-cooldown
+    owner: root
+    group: root
+    mode: '0755'
+  when: topgrade_nightly_cloudflared_update | bool and topgrade_nightly_cloudflared.stat.exists
+
+- name: Install or remove the cloudflared update hook
+  ansible.builtin.copy:
+    src: hook-post-cloudflared
+    dest: /etc/topgrade/post.d/60-cloudflared
+    owner: root
+    group: root
+    mode: '0755'
+  when: topgrade_nightly_cloudflared_update | bool and topgrade_nightly_cloudflared.stat.exists
+
+- name: Remove the cloudflared update hook where it is off
+  ansible.builtin.file:
+    path: /etc/topgrade/post.d/60-cloudflared
+    state: absent
+  when: not (topgrade_nightly_cloudflared_update | bool and topgrade_nightly_cloudflared.stat.exists)
+
+- name: Stop and disable the cloudflared-update timer
+  ansible.builtin.systemd_service:
+    name: cloudflared-update.timer
+    enabled: false
+    state: stopped
+  when: topgrade_nightly_cloudflared_update | bool
+  failed_when: false
+  changed_when: false
+
+- name: Remove the cloudflared-update units
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
+  loop: [cloudflared-update.service, cloudflared-update.timer]
+  when: topgrade_nightly_cloudflared_update | bool
+  register: topgrade_nightly_cloudflared_units
+  notify: Reload systemd
+
 - name: Install the topgrade allow-list
   ansible.builtin.template:
     src: nightly.toml.j2

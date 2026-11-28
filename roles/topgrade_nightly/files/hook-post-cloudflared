@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# topgrade-nightly post hook (topgrade_nightly, consolidation C5): update the hand-installed cloudflared to
+# the newest stable GitHub release that is at least COOLDOWN_HOURS old, restart the tunnel service after an
+# update. `cloudflared update` always takes the newest release, so while that one is still in the cooldown
+# the hook waits a night. Replaces the cloudflared-update timer. Last line: the note in the run summary.
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+readonly BIN=/usr/local/bin/cloudflared HELPER=/usr/local/libexec/release-past-cooldown COOLDOWN_HOURS=24
+[[ -x $BIN ]] || { echo "SKIP: no $BIN"; exit 0; }
+ver() { "$BIN" --version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n 1; }
+installed=$(ver)
+target=$(python3 -I "$HELPER" github cloudflare/cloudflared "$COOLDOWN_HOURS") || { echo "FAILED: no cloudflared release past the cooldown found"; exit 1; }
+newest=$(python3 -I "$HELPER" github cloudflare/cloudflared 0) || { echo "FAILED: GitHub releases unreachable"; exit 1; }
+if [[ -z $installed || $(printf '%s\n%s\n' "$target" "$installed" | sort -V | tail -n 1) == "$installed" ]]; then
+  echo "UP_TO_DATE: cloudflared ${installed:-unknown}"; exit 0
+fi
+if [[ $newest != "$target" ]]; then
+  echo "WAIT: cloudflared $newest is in the ${COOLDOWN_HOURS} h cooldown, $installed kept"; exit 0
+fi
+timeout 10m "$BIN" update >/dev/null 2>&1; code=$?
+if ((code == 11)); then
+  systemctl try-restart cloudflared.service || { echo "FAILED: cloudflared restart after the update"; exit 1; }
+elif ((code != 0)); then
+  echo "FAILED: cloudflared update exited $code"; exit 1
+fi
+now=$(ver)
+[[ $now == "$target" ]] || { echo "FAILED: cloudflared reports $now after updating to $target"; exit 1; }
+echo "CHANGED: cloudflared $installed -> $now"

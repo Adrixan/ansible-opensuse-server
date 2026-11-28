@@ -4,8 +4,11 @@
 # Only allow-listed steps run, so new topgrade steps never start unattended by surprise.
 # Kept off on purpose: firmware (no unattended flashing), self_update (package-managed),
 # ruby_gems (would `gem update` RPM-owned gems), git_repos and yadm (pulls need a human),
-# pipx and pip (no supply-chain cooldown), AI CLIs with own self-updaters.
+# pipx and pip (no supply-chain cooldown), AI CLIs with own self-updaters (their post hooks keep the cooldown).
 topgrade_nightly_steps: [system, flatpak, node, tldr]   # add containers where Docker runs
+# The AI CLIs, the uv MCP tools and cloudflared update from post hooks (ai_desktop, ai_workstation, this role)
+# with the 24 h cooldown; their separate timers are gone (consolidation C5, Peter 2026-11-28)
+topgrade_nightly_cloudflared_update: true
 topgrade_nightly_timer: true            # false: no automatic runs, only `update-system` on demand
 topgrade_nightly_time: "03:30"
 topgrade_nightly_random_delay: 20min

@@ -1,0 +1,70 @@
+---
+# One nightly update path per workstation (consolidation C5, Peter 2026-11-28): the AI CLIs update from
+# topgrade-nightly post hooks (topgrade_nightly role; `update-system` runs the same hooks by hand) instead
+# of one timer each. Each hook keeps the 24 h cooldown and never downgrades; a failing hook is a note in
+# the run summary and fails the Healthchecks ping without stopping the other hooks.
+
+- name: Deploy the AI CLI update helper
+  ansible.builtin.copy:
+    src: ai-tool-update
+    dest: "{{ ai_desktop_tool_update_script }}"
+    owner: root
+    group: root
+    mode: '0755'
+  register: ai_desktop_tool_update_helper
+
+- name: Create the topgrade post hook directory
+  ansible.builtin.file:
+    path: /etc/topgrade/post.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the AI CLI update hooks
+  ansible.builtin.template:
+    src: hook-post-ai-tool.j2
+    dest: "/etc/topgrade/post.d/40-{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop: "{{ ai_desktop_update_hooks }}"
+
+- name: Remove the update hooks of tools that are off
+  ansible.builtin.file:
+    path: "/etc/topgrade/post.d/40-{{ item }}"
+    state: absent
+  loop: "{{ ['claude-code', 'opencode', 'antigravity-cli'] | difference(ai_desktop_update_hooks) }}"
+
+- name: Stop and disable the retired per-tool update timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}.timer"
+    scope: user
+    enabled: false
+    state: stopped
+  loop: "{{ ai_desktop_retired_update_units }}"
+  become: true
+  become_user: "{{ ai_desktop_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ai_desktop_user_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ai_desktop_user_uid }}/bus"
+  failed_when: false
+  changed_when: false
+
+- name: Remove the retired per-tool update units
+  ansible.builtin.file:
+    path: "{{ ai_desktop_user_home }}/.config/systemd/user/{{ item.0 }}.{{ item.1 }}"
+    state: absent
+  loop: "{{ ai_desktop_retired_update_units | product(['service', 'timer']) | list }}"
+  register: ai_desktop_retired_units_removed
+
+- name: Reload the user manager after removing the update units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    scope: user
+  become: true
+  become_user: "{{ ai_desktop_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ai_desktop_user_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ai_desktop_user_uid }}/bus"
+  when: ai_desktop_retired_units_removed is changed

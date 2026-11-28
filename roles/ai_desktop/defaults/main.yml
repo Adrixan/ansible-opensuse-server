@@ -10,7 +10,6 @@ ai_desktop_user_uid: "{{ target_user_uid | default(1000) }}"
 enable_claude_desktop: false
 claude_desktop_remove: false   # true: uninstall an existing Claude Desktop (app data in ~/.config/Claude stays)
 enable_claude_code: true
-enable_antigravity_desktop: true
 enable_antigravity_cli: true
 enable_opencode_cli: true
 
@@ -30,7 +29,6 @@ claude_desktop_update_on_calendar: daily
 # Claude Code CLI (official native installer, self-updating in ~/.local)
 claude_code_install_url: "https://claude.ai/install.sh"
 claude_code_bin: "{{ ai_desktop_user_home }}/.local/bin/claude"
-claude_code_update_on_calendar: daily
 # Channel `latest`, but only releases published at least this long ago (same cooldown as github_release and
 # the agent hosts; Peter, 2026-11-20). The built-in autoupdater stays off (DISABLE_AUTOUPDATER in the
 # yadm-tracked ~/.claude/settings.json), so only claude-code-update installs new versions.
@@ -45,27 +43,28 @@ claude_code_keep_versions: 1
 claude_code_versions_dir: "{{ ai_desktop_user_home }}/.local/share/claude/versions"
 claude_code_desktop_bundled_dir: "{{ ai_desktop_user_home }}/.config/Claude/claude-code"
 
-# Google Antigravity Desktop (official release feed and GCS bucket, unpacked into /opt)
-antigravity_desktop_releases_url: "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases"
-antigravity_desktop_bucket_url: "https://storage.googleapis.com/antigravity-public/antigravity-hub"
-antigravity_desktop_metadata_url: "https://storage.googleapis.com/storage/v1/b/antigravity-public/o"
-# "latest" tracks the release feed; set an exact version (e.g. "2.24.0") to pin or roll back
-antigravity_desktop_version: latest
-antigravity_desktop_install_root: /opt
-antigravity_desktop_install_dir: "{{ antigravity_desktop_install_root }}/antigravity"
-antigravity_desktop_keep_versions: 1
-antigravity_desktop_update_on_calendar: daily
 
 # Google Antigravity CLI (official native installer, self-updating in ~/.local/bin/agy)
 antigravity_cli_install_url: "https://antigravity.google/cli/install.sh"
 antigravity_cli_bin: "{{ ai_desktop_user_home }}/.local/bin/agy"
-antigravity_cli_update_on_calendar: daily
 
 # OpenCode CLI (official V2 native installer, self-updating in ~/.opencode/bin; the installer hardcodes that directory).
 # The V1 installer (https://opencode.ai/install) refuses 2.x, so it would pin the CLI to the 1.x line.
 opencode_cli_install_url: "https://opencode.ai/v2/install"
 opencode_cli_major_version: 2
 opencode_cli_bin: "{{ ai_desktop_user_home }}/.opencode/bin/opencode"
-opencode_cli_update_on_calendar: daily
 opencode_cli_remove_npm_global: true
 opencode_restart_stale_server_script: /usr/local/bin/opencode-restart-stale-server
+
+# Nightly update path (consolidation C5, Peter 2026-11-28): topgrade-nightly post hooks run
+# ai-tool-update for these CLIs with the claude_code_cooldown_hours cooldown; the old per-tool timers go
+ai_desktop_tool_update_script: /usr/local/bin/ai-tool-update
+ai_desktop_update_hooks: "{{ (['claude-code'] if enable_claude_code | default(true) | bool else [])
+                             + (['opencode'] if enable_opencode_cli | default(true) | bool else [])
+                             + (['antigravity-cli'] if enable_antigravity_cli | default(true) | bool else []) }}"
+ai_desktop_retired_update_units: [claude-code-update, opencode-cli-update, antigravity-cli-update]
+
+# Antigravity Desktop (GUI) removed everywhere (Peter, 2026-11-28); the CLI `agy` and ~/.gemini stay.
+# Only the GUI's own Electron profile goes; ~/.config/antigravity and ~/.cache/antigravity may be the CLI's.
+antigravity_desktop_install_root: /opt
+antigravity_desktop_user_dirs: ["{{ ai_desktop_user_home }}/.config/Antigravity"]
