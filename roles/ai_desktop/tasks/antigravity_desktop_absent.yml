@@ -1,0 +1,48 @@
+---
+# Remove Antigravity Desktop, the GUI (Peter, 2026-11-28, consolidation C5: "completely remove antigravity
+# gui"). The Antigravity CLI `agy`, its config in ~/.gemini and the skills stay.
+- name: Stop and disable the Antigravity Desktop update timer
+  ansible.builtin.systemd_service:
+    name: antigravity-desktop-update.timer
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: Quit a running Antigravity Desktop
+  ansible.builtin.command: pkill -f '^{{ antigravity_desktop_install_root }}/antigravity'
+  register: antigravity_desktop_pkill
+  changed_when: antigravity_desktop_pkill.rc == 0
+  failed_when: false
+
+- name: Find the installed Antigravity Desktop versions
+  ansible.builtin.find:
+    paths: "{{ antigravity_desktop_install_root }}"
+    patterns: "antigravity*"
+    file_type: any
+  register: antigravity_desktop_installs
+
+- name: Remove Antigravity Desktop files, units, launcher, icons and the GUI profile
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ (antigravity_desktop_installs.files | map(attribute='path') | list) + [
+      '/usr/local/bin/antigravity', '/usr/local/sbin/antigravity-desktop-update',
+      '/usr/share/applications/antigravity.desktop', '/usr/share/pixmaps/antigravity.png',
+      '/usr/share/icons/hicolor/512x512/apps/antigravity.png',
+      '/etc/systemd/system/antigravity-desktop-update.service', '/etc/systemd/system/antigravity-desktop-update.timer']
+      + antigravity_desktop_user_dirs }}"
+  register: antigravity_desktop_removed
+
+- name: Reload systemd after removing the Antigravity Desktop units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: antigravity_desktop_removed is changed
+
+- name: Refresh the desktop and icon caches after removing the launcher
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - update-desktop-database -q /usr/share/applications
+    - gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor
+  when: antigravity_desktop_removed is changed
+  failed_when: false
+  changed_when: true

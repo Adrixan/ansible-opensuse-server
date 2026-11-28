@@ -77,40 +77,6 @@
     - { src: claude-code-update.sh, dest: "{{ claude_code_update_script }}" }
   register: claude_code_update_helpers
 
-- name: Ensure user systemd directory exists
-  ansible.builtin.file:
-    path: "{{ ai_desktop_user_home }}/.config/systemd/user"
-    state: directory
-    owner: "{{ ai_desktop_user }}"
-    group: "{{ ai_desktop_user }}"
-    mode: '0755'
-
-- name: Deploy Claude Code auto-update user systemd units
-  ansible.builtin.template:
-    src: "{{ item }}.j2"
-    dest: "{{ ai_desktop_user_home }}/.config/systemd/user/{{ item }}"
-    owner: "{{ ai_desktop_user }}"
-    group: "{{ ai_desktop_user }}"
-    mode: '0644'
-  loop:
-    - claude-code-update.service
-    - claude-code-update.timer
-
-- name: Enable Claude Code auto-update user timer
-  ansible.builtin.systemd_service:
-    name: claude-code-update.timer
-    scope: user
-    enabled: true
-    state: started
-    daemon_reload: true
-  # Units deployed in the same run do not exist yet during check mode
-  ignore_errors: "{{ ansible_check_mode }}"
-  become: true
-  become_user: "{{ ai_desktop_user }}"
-  environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ ai_desktop_user_uid }}"
-    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ai_desktop_user_uid }}/bus"
-
 - name: Update Claude Code now (newest latest-channel release past the cooldown)
   ansible.builtin.command:
     argv: >-

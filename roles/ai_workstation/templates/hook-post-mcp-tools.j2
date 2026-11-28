@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# topgrade-nightly post hook (ai_workstation, consolidation C5): upgrade the uv-managed MCP tools of
+# {{ ai_workstation_user }} (uv's exclude-newer in the yadm uv.toml keeps the 24 h cooldown) and reload
+# mcp-shared only when something changed. Last line: the note in the run summary.
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+home=$(getent passwd {{ ai_workstation_user | quote }} | cut -d: -f6) || exit 1
+uid=$(id -u {{ ai_workstation_user | quote }}) || exit 1
+as_user() {
+  runuser -u {{ ai_workstation_user | quote }} -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"
+}
+out=$(as_user timeout 30m /usr/bin/uv tool upgrade --all 2>&1); rc=$?
+printf '%s\n' "$out" | tail -n 15
+if ((rc != 0)); then echo "FAILED: uv tool upgrade --all exited $rc"; exit 1; fi
+updated=$(grep -cE '^(Updated|Upgraded|Installed) ' <<<"$out")
+if ((updated > 0)); then
+  as_user systemctl --user try-restart mcp-shared.service || { echo "FAILED: mcp-shared restart"; exit 1; }
+  echo "CHANGED: $updated uv tool(s) upgraded, mcp-shared reloaded"
+else
+  echo "UP_TO_DATE: uv tools"
+fi

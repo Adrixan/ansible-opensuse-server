@@ -22,13 +22,15 @@
     - not (enable_claude_desktop | default(false) | bool)
     - claude_desktop_remove | default(false) | bool
 
+- name: Include the nightly update hooks of the AI CLIs (topgrade-nightly, replaces the per-tool timers)
+  ansible.builtin.include_tasks: update_hooks.yml
+
 - name: Include Claude Code installation and auto-update tasks
   ansible.builtin.include_tasks: claude_code.yml
   when: enable_claude_code | default(true) | bool
 
-- name: Include Antigravity Desktop installation and auto-update tasks
-  ansible.builtin.include_tasks: antigravity_desktop.yml
-  when: enable_antigravity_desktop | default(true) | bool
+- name: "Include Antigravity Desktop removal (Peter, 2026-11-28): the GUI goes, the CLI agy stays"
+  ansible.builtin.include_tasks: antigravity_desktop_absent.yml
 
 - name: Include Antigravity CLI installation and auto-update tasks
   ansible.builtin.include_tasks: antigravity_cli.yml

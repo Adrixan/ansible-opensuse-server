@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# ai-tool-update: update one AI CLI of the calling user to the newest stable release that is at least
+# <hours> old (supply-chain cooldown; Peter, 2026-11-20: "latest + 24 h everywhere"). Never downgrades.
+# Called by the topgrade-nightly post hooks of ai_desktop (consolidation C5, 2026-11-28), which replaced
+# the per-tool update timers, and by hand.
+# Usage: ai-tool-update <claude-code|opencode|antigravity-cli> <hours> [--check]
+# Prints one line: UP_TO_DATE, WAIT (newest release still in the cooldown), CHANGED; exit 1 on errors.
+set -euo pipefail
+
+readonly HELPER=/usr/local/libexec/release-past-cooldown
+readonly SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
+
+[[ $# -ge 2 && $# -le 3 && $2 =~ ^[0-9]+$ && ${3:---check} == --check ]] || {
+  echo "usage: ai-tool-update <claude-code|opencode|antigravity-cli> <hours> [--check]" >&2
+  exit 2
+}
+tool=$1 hours=$2 check=${3:-}
+
+newer() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]; } # newer <a> <b>: a > b
+first_semver() { grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1; }
+
+case $tool in
+claude-code)
+  bin=$HOME/.local/bin/claude
+  out=$(/usr/local/bin/claude-code-update "$bin" "$hours" ${check:+--check})
+  echo "$out"
+  [[ -n $check ]] || {
+    /usr/local/bin/claude-prune-versions --dir "$HOME/.local/share/claude/versions" --keep-target "$bin" --keep 1 >/dev/null
+    /usr/local/bin/claude-prune-versions --dir "$HOME/.config/Claude/claude-code" --keep 1 >/dev/null
+  }
+  ;;
+opencode)
+  # Releases are npm packages (@opencode/cli, what the V2 installer resolves); `upgrade <v>` takes a version
+  bin=$HOME/.opencode/bin/opencode
+  installed=$("$bin" --version 2>/dev/null | first_semver)
+  [[ $installed =~ $SEMVER ]] || { echo "ERROR: cannot read the version of $bin" >&2; exit 1; }
+  target=$(python3 -I "$HELPER" npm @opencode/cli "$hours") \
+    || { echo "ERROR: no OpenCode release past the ${hours} h cooldown found, $installed kept" >&2; exit 1; }
+  [[ $target =~ $SEMVER ]] || { echo "ERROR: unexpected OpenCode version '$target'" >&2; exit 1; }
+  if ! newer "$target" "$installed"; then echo "UP_TO_DATE: opencode $installed"; exit 0; fi
+  [[ -z $check ]] || { echo "CHANGED: would upgrade opencode $installed -> $target"; exit 0; }
+  "$bin" upgrade "$target" --method curl >/dev/null
+  now=$("$bin" --version 2>/dev/null | first_semver)
+  [[ $now == "$target" ]] || { echo "ERROR: opencode reports '$now' after upgrading to $target" >&2; exit 1; }
+  # A running server keeps the old binary: restart it when it is older than the installed one
+  /usr/local/bin/opencode-restart-stale-server >/dev/null || true
+  echo "CHANGED: opencode $installed -> $target"
+  ;;
+antigravity-cli)
+  # The vendor manifest names the newest build; its age comes from the public bucket's object metadata
+  bin=$HOME/.local/bin/agy
+  base=https://antigravity-cli-auto-updater-974169037036.us-central1.run.app
+  case $(uname -m) in x86_64) platform=linux_amd64 ;; aarch64) platform=linux_arm64 ;; *) echo "ERROR: unsupported $(uname -m)" >&2; exit 1 ;; esac
+  installed=$("$bin" --version 2>/dev/null | first_semver)
+  [[ $installed =~ $SEMVER ]] || { echo "ERROR: cannot read the version of $bin" >&2; exit 1; }
+  manifest=$(curl -fsS -m 30 "$base/manifests/$platform.json") || { echo "ERROR: Antigravity manifest unreachable" >&2; exit 1; }
+  read -r target url < <(python3 -Ic 'import json,sys; d=json.load(sys.stdin); print(d["version"], d["url"])' <<<"$manifest")
+  [[ $target =~ $SEMVER && $url == https://storage.googleapis.com/antigravity-public/* ]] \
+    || { echo "ERROR: unexpected Antigravity manifest" >&2; exit 1; }
+  if ! newer "$target" "$installed"; then echo "UP_TO_DATE: agy $installed"; exit 0; fi
+  object=${url#https://storage.googleapis.com/antigravity-public/}
+  created=$(curl -fsS -m 30 "https://storage.googleapis.com/storage/v1/b/antigravity-public/o/${object//\//%2F}?fields=timeCreated" \
+    | python3 -Ic 'import json,sys; from datetime import datetime; print(int(datetime.fromisoformat(json.load(sys.stdin)["timeCreated"].replace("Z","+00:00")).timestamp()))') \
+    || { echo "ERROR: cannot read the publish time of agy $target" >&2; exit 1; }
+  age_h=$(( ($(date +%s) - created) / 3600 ))
+  if ((age_h < hours)); then echo "WAIT: agy $target is ${age_h} h old (cooldown ${hours} h), $installed kept"; exit 0; fi
+  [[ -z $check ]] || { echo "CHANGED: would update agy $installed -> $target"; exit 0; }
+  "$bin" update >/dev/null
+  now=$("$bin" --version 2>/dev/null | first_semver)
+  [[ $now == "$target" ]] || { echo "ERROR: agy reports '$now' after updating to $target (manifest moved on?)" >&2; exit 1; }
+  echo "CHANGED: agy $installed -> $target"
+  ;;
+*)
+  echo "unknown tool: $tool" >&2
+  exit 2
+  ;;
+esac

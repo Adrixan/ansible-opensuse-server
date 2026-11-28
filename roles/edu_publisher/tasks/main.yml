@@ -38,7 +38,7 @@
     group: "{{ edu_publisher_user }}"
     mode: '0700'
 
-- name: Deploy edu-publisher user systemd units
+- name: Deploy edu-publisher user systemd units (only where this machine publishes)
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "{{ edu_publisher_user_home }}/.config/systemd/user/{{ item }}"
@@ -48,13 +48,14 @@
   loop:
     - edu-publisher.service
     - edu-publisher.timer
+  when: edu_publisher_timer_enabled | bool
 
-- name: Enable or disable the edu-publisher timer (off by default, the educator VM publishes)
+- name: Enable the edu-publisher timer
   ansible.builtin.systemd_service:
     name: edu-publisher.timer
     scope: user
-    enabled: "{{ edu_publisher_timer_enabled | bool }}"
-    state: "{{ 'started' if edu_publisher_timer_enabled | bool else 'stopped' }}"
+    enabled: true
+    state: started
     daemon_reload: true
   # Units deployed in the same run do not exist yet during check mode
   ignore_errors: "{{ ansible_check_mode }}"
@@ -63,3 +64,42 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ edu_publisher_user_uid }}"
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ edu_publisher_user_uid }}/bus"
+  when: edu_publisher_timer_enabled | bool
+
+# The workstations keep the edupub CLI only (publishing runs on the educator VM); leftover units would be
+# one wrong `systemctl --user enable` away from a second publisher (consolidation C3, 2026-11-28)
+- name: Remove the edu-publisher units where this machine does not publish
+  when: not (edu_publisher_timer_enabled | bool)
+  block:
+    - name: Stop and disable a leftover edu-publisher timer
+      ansible.builtin.systemd_service:
+        name: edu-publisher.timer
+        scope: user
+        enabled: false
+        state: stopped
+      become: true
+      become_user: "{{ edu_publisher_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ edu_publisher_user_uid }}"
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ edu_publisher_user_uid }}/bus"
+      failed_when: false
+
+    - name: Remove the edu-publisher unit files
+      ansible.builtin.file:
+        path: "{{ edu_publisher_user_home }}/.config/systemd/user/{{ item }}"
+        state: absent
+      loop:
+        - edu-publisher.service
+        - edu-publisher.timer
+      register: edu_publisher_units_removed
+
+    - name: Reload the user manager after removing the units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        scope: user
+      become: true
+      become_user: "{{ edu_publisher_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ edu_publisher_user_uid }}"
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ edu_publisher_user_uid }}/bus"
+      when: edu_publisher_units_removed is changed

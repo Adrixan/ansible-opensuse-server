@@ -112,31 +112,55 @@
     group: "{{ ai_workstation_user }}"
     mode: '0755'
 
-- name: Deploy MCP tools auto-update user systemd units
-  ansible.builtin.template:
-    src: "{{ item }}.j2"
-    dest: "{{ ai_workstation_user_home }}/.config/systemd/user/{{ item }}"
-    owner: "{{ ai_workstation_user }}"
-    group: "{{ ai_workstation_user }}"
-    mode: '0644'
-  loop:
-    - ai-mcp-tools-update.service
-    - ai-mcp-tools-update.timer
+# The uv tools update from the topgrade-nightly post hook (consolidation C5, Peter 2026-11-28), not from
+# their own timer any more
+- name: Create the topgrade post hook directory
+  ansible.builtin.file:
+    path: /etc/topgrade/post.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
 
-- name: Enable MCP tools auto-update user timer
+- name: Install the MCP tools update hook
+  ansible.builtin.template:
+    src: hook-post-mcp-tools.j2
+    dest: /etc/topgrade/post.d/45-mcp-tools
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Stop and disable the retired MCP tools update timer
   ansible.builtin.systemd_service:
     name: ai-mcp-tools-update.timer
     scope: user
-    enabled: true
-    state: started
-    daemon_reload: true
-  # Units deployed in the same run do not exist yet during check mode
-  ignore_errors: "{{ ansible_check_mode }}"
+    enabled: false
+    state: stopped
   become: true
   become_user: "{{ ai_workstation_user }}"
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ ai_workstation_user_uid }}"
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ai_workstation_user_uid }}/bus"
+  failed_when: false
+  changed_when: false
+
+- name: Remove the retired MCP tools update units
+  ansible.builtin.file:
+    path: "{{ ai_workstation_user_home }}/.config/systemd/user/{{ item }}"
+    state: absent
+  loop: [ai-mcp-tools-update.service, ai-mcp-tools-update.timer]
+  register: ai_workstation_mcp_tools_units_removed
+
+- name: Reload the user manager after removing the MCP tools update units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    scope: user
+  become: true
+  become_user: "{{ ai_workstation_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ai_workstation_user_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ai_workstation_user_uid }}/bus"
+  when: ai_workstation_mcp_tools_units_removed is changed
 
 # No mode: the directory lies inside the Syncthing folder "sync", which carries permissions between the
 # devices, so a fixed mode here flipped back and forth (the home directory is 0700 anyway).

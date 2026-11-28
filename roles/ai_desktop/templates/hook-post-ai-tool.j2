@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# topgrade-nightly post hook (ai_desktop, consolidation C5): {{ item }} update for {{ ai_desktop_user }}
+# with the {{ claude_code_cooldown_hours }} h cooldown. Its last output line is the note in the run summary;
+# a failure marks the run failed in Healthchecks, the other hooks still run.
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+home=$(getent passwd {{ ai_desktop_user | quote }} | cut -d: -f6) || exit 1
+uid=$(id -u {{ ai_desktop_user | quote }}) || exit 1
+exec runuser -u {{ ai_desktop_user | quote }} -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" DISABLE_AUTOUPDATER=1 \
+  PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+  timeout 20m {{ ai_desktop_tool_update_script }} {{ item }} {{ claude_code_cooldown_hours }}

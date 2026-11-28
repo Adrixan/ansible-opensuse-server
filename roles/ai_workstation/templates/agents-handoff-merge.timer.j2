@@ -1,11 +1,12 @@
 # {{ ansible_managed }}
-# Fallback to the path watch, and the clock for a standby's waiting time
+# Fallback to the path watch, and the clock for a standby's waiting time (hourly since consolidation C6,
+# 2026-11-28: the path unit merges at once; a standby with a minimum age merges at the next run after it)
 [Unit]
 Description=Periodic merge of handoff note conflict copies
 
 [Timer]
 OnBootSec=3min
-OnUnitActiveSec=5min
+OnUnitActiveSec={{ ai_workstation_merge_fallback_interval | default('1h') }}
 Unit=agents-handoff-merge.service
 
 [Install]
