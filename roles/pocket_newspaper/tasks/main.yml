@@ -56,6 +56,7 @@
   become_user: "{{ pocket_newspaper_user }}"
   environment:
     HOME: "{{ pocket_newspaper_user_home }}"
+    PATH: "{{ pocket_newspaper_build_path }}"
   register: pocket_newspaper_install
   when:
     - not ansible_check_mode

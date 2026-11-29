@@ -16,6 +16,9 @@ pocket_newspaper_packages: [rust, cargo, aria2, yt-dlp]
 # ffmpeg comes from multimedia_codecs (Packman ffmpeg-N); installed here only where no ffmpeg binary exists,
 # so the role never swaps an installed ffmpeg-N for another
 pocket_newspaper_ffmpeg_package: ffmpeg
+# PATH for the build: the system dirs first, so the zypper cargo installed above is used even where a
+# user-level rustup proxy in ~/.cargo/bin shadows it (xps13, 2026-11-29: rustup without a default toolchain)
+pocket_newspaper_build_path: "/usr/local/bin:/usr/bin:/bin:{{ pocket_newspaper_user_home }}/.local/bin"
 pocket_newspaper_bin: "{{ pocket_newspaper_user_home }}/.local/bin/newspaper"
 # Revision the installed binary was built from: scripts/install-linux.sh reruns when HEAD moves
 pocket_newspaper_stamp: "{{ pocket_newspaper_user_home }}/.local/state/ansible-opensuse-server/pocket-newspaper.rev"
