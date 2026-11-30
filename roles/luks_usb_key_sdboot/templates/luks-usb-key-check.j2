@@ -21,8 +21,13 @@ if [[ ${1:-} == --post-boot ]]; then
   else
     initrd_us=$((userspace_us - initrd_us))
     t=$(awk -v us="$initrd_us" 'BEGIN { printf "%.1fs", us / 1e6 }')
-    if ((initrd_us > 60000000)); then problems+=("initrd took $t: the root volume probably waited for the passphrase")
-    else facts+=("root unlocked in the initrd within $t"); fi
+    # systemd-cryptsetup logs "key file ... missing" when the stick did not come in time and it asks for the
+    # passphrase; an initrd longer than the keyfile wait points the same way when the journal says nothing.
+    if journalctl -b -q -o cat SYSLOG_IDENTIFIER=systemd-cryptsetup 2>/dev/null | grep -q "key file .* missing"; then
+      problems+=("initrd took $t: the stick's key was missing, the root volume waited for the passphrase")
+    elif ((initrd_us > {{ luks_usb_key_sdboot_timeout | regex_replace("s$", "") | int * 1000000 }})); then
+      problems+=("initrd took $t: the root volume probably waited for the passphrase")
+    else facts+=("root unlocked from the stick in the initrd within $t"); fi
   fi
 [# swap checks only where the role encrypts swap #]
 {% if luks_usb_key_sdboot_swap_partuuid | length > 0 %}

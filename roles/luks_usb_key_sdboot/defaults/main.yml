@@ -8,8 +8,8 @@ luks_usb_key_sdboot_root_uuid: ""        # LUKS UUID of the root volume
 luks_usb_key_sdboot_key_fs_uuid: ""      # filesystem UUID of the stick partition
 luks_usb_key_sdboot_key_path: /luks.key  # keyfile path on that filesystem
 # How long the initrd waits for the stick before it asks for the passphrase. It must cover a slow
-# device scan: on schulpc a dying SATA disk stalled the bus for about 60 s and the stick showed up
-# too late for 10s (2026-11-30); that host sets 60s. The price: without the stick the prompt comes
+# device scan: on schulpc a dead SATA disk stalls udev for about 62 s, so the stick's by-uuid link
+# comes too late for 10s and 60s (2026-11-30); that host sets 90s. The price: without the stick the prompt comes
 # only after the full wait. Changing it rebuilds every initrd (handler); keyslots stay untouched.
 luks_usb_key_sdboot_timeout: 10s         # then the passphrase prompt
 luks_usb_key_sdboot_swap_partuuid: ""    # PARTUUID of the swap partition; empty leaves swap alone
