@@ -9,7 +9,11 @@
       - "'ruby_gems' not in topgrade_nightly_steps"
       - topgrade_nightly_time is match('^([01][0-9]|2[0-3]):[0-5][0-9]$')
       - topgrade_nightly_reboot_from | int < topgrade_nightly_reboot_until | int
-    fail_msg: "Check topgrade_nightly_steps (no firmware, self_update, ruby_gems), _time (HH:MM) and the reboot window"
+      - topgrade_nightly_firmware in ['off', 'report', 'install']
+      - topgrade_nightly_firmware_report is not defined
+    fail_msg: >-
+      Check topgrade_nightly_steps (no firmware, self_update, ruby_gems), _time (HH:MM), the reboot window and
+      topgrade_nightly_firmware (off, report, install; topgrade_nightly_firmware_report is gone: drop it from hosts)
 
 - name: Install topgrade
   community.general.zypper:
@@ -55,6 +59,59 @@
     topgrade_nightly_npm_age.rc != 0 or
     not (topgrade_nightly_npm_age.stdout | trim is match('^[0-9]+$')) or
     (topgrade_nightly_npm_age.stdout | trim | int) < 1
+
+- name: Firmware through fwupd
+  when: topgrade_nightly_firmware != 'off'
+  block:
+    - name: Install fwupd
+      community.general.zypper:
+        name: fwupd
+        state: present
+
+    # Stable LVFS only: lvfs-testing ships firmware still under test, lvfs-embargo needs a vendor login.
+    - name: Find the fwupd remotes
+      ansible.builtin.stat:
+        path: "/etc/fwupd/remotes.d/{{ item.key }}.conf"
+      loop: "{{ topgrade_nightly_fwupd_remotes | dict2items }}"
+      register: topgrade_nightly_fwupd_remote_files
+
+    - name: Enable only the stable LVFS remote
+      community.general.ini_file:
+        path: "/etc/fwupd/remotes.d/{{ item.item.key }}.conf"
+        section: fwupd Remote
+        option: Enabled
+        value: "{{ item.item.value | bool | lower }}"
+        no_extra_spaces: true
+        mode: '0644'
+      loop: "{{ topgrade_nightly_fwupd_remote_files.results }}"
+      loop_control:
+        label: "{{ item.item.key }}={{ item.item.value }}"
+      when: item.stat.exists
+      notify: Restart fwupd
+
+    # Explicit, so a later local edit cannot loosen them unnoticed: trusted firmware only, power checks on.
+    - name: Keep fwupd's trust and power checks on
+      community.general.ini_file:
+        path: /etc/fwupd/fwupd.conf
+        section: fwupd
+        option: "{{ item.key }}"
+        value: "{{ item.value }}"
+        no_extra_spaces: true
+        owner: root
+        group: root
+        mode: '0640'
+      loop: "{{ {'OnlyTrusted': 'true', 'IgnorePower': 'false'} | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}={{ item.value }}"
+      notify: Restart fwupd
+
+    - name: Install the firmware step
+      ansible.builtin.copy:
+        src: firmware-update
+        dest: /usr/local/sbin/firmware-update
+        owner: root
+        group: root
+        mode: '0755'
 
 - name: Create the configuration directory
   ansible.builtin.file:

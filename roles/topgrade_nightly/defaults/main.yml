@@ -2,7 +2,7 @@
 # topgrade_nightly: unattended nightly `topgrade` run (openSUSE Tumbleweed: zypper dup plus the
 # allow-listed steps below), Healthchecks pings, optional reboot inside a night window.
 # Only allow-listed steps run, so new topgrade steps never start unattended by surprise.
-# Kept off on purpose: firmware (no unattended flashing), self_update (package-managed),
+# Kept off on purpose: firmware (the wrapper's firmware-update step does it, with holds), self_update (package-managed),
 # ruby_gems (would `gem update` RPM-owned gems), git_repos and yadm (pulls need a human),
 # pipx and pip (no supply-chain cooldown), AI CLIs with own self-updaters (their post hooks keep the cooldown).
 topgrade_nightly_steps: [system, flatpak, node, tldr]   # add containers where Docker runs
@@ -28,7 +28,14 @@ topgrade_nightly_snapshot_dir: ""       # /etc tarball and package lists before 
 topgrade_nightly_ansible_user: ""       # Ansible roles run as this user from its clone ...
 topgrade_nightly_ansible_repo: ""       # ... only when the clone is clean on master ...
 topgrade_nightly_ansible_roles: []      # ... with enable_<role>=true for each
-topgrade_nightly_firmware_report: false # fwupd refresh plus report, never an install
+# Firmware (Peter, 2026-11-30: "update any firmware during all update runs"): after the update the wrapper runs
+# firmware-update (fwupd, LVFS only, signed metadata, fwupd's power checks, never --force). install is the default;
+# report lists only; off skips. The first flash of each machine happens only in a watched run (update-system);
+# storage firmware waits while an md array is degraded. topgrade's own firmware step stays off (it has no holds).
+topgrade_nightly_firmware: install
+# fwupd plugins (e.g. uefi_capsule, nvme) or device IDs (>= 8 chars) this host never installs unattended; say why in hosts
+topgrade_nightly_firmware_hold: []
+topgrade_nightly_fwupd_remotes: {lvfs: true, lvfs-testing: false, lvfs-embargo: false}
 topgrade_nightly_reboot_require_fs_uuid: ""  # reboot only while this filesystem (unlock stick) is present
 topgrade_nightly_pre_reboot_check: ""   # command that must succeed before a reboot
 topgrade_nightly_rc_user: ""            # rc roles of this user gate the reboot and get reboot notes

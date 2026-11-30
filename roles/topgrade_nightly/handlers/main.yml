@@ -2,3 +2,8 @@
 - name: Reload systemd
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+# fwupd is D-Bus activated: restart it only when it runs, the next call starts it with the new settings
+- name: Restart fwupd
+  ansible.builtin.command: systemctl try-restart fwupd.service
+  changed_when: true
