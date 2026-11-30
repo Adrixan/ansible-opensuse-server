@@ -1,5 +1,11 @@
 # Session Handoff State
 
+## 2026-11-30 11:25 to 11:40: USB key wait applied on schulpc (Peter directly: "Apply the key wait fix on schulpc and, if necessary, on m11x")
+- schulpc: branch `fix/luks-keyfile-timeout` merged (559142d); `hosts` has `luks_usb_key_sdboot_timeout=60s`. Role run 1 changed=2 (crypttab line, handler `sdbootutil mkinitrd`), run 2 changed=0. Verified without reboot: crypttab `keyfile-timeout=60s`, keyfile spec unchanged; `lsinitrd -f etc/crypttab` of both sdbootutil initrds (7.3.5-2 default, 7.3.5-1) shows 60s, the fallback initrd still 10s; Preferred Entry unchanged; `luks-usb-key-check --key` passes (stick key opens root); luksDump identical to the backup (no keyslot touched); the cryptsetup generator (as root, temp dir) accepts the line and sets `JobRunningTimeoutSec=60s` on the key device. ESP 289 MB free. Not rebooted (Peter decides; good test after the disk replacement).
+- m11x: not necessary, nothing changed (no keyfile wait exists there, see the entry below).
+- Knowledge-map details Machines: schulpc line (60s, reason, fallback entry) and m11x line updated (backup in `.scratch/xps13-20261130/`).
+- Next: after the first good boot with the 60 s initrd delete `/boot/efi/loader/entries/zz-fallback-20261130-keywait10s.conf` and `/boot/efi/fallback-20261130/`; xps13 reboot when Peter is done there; disk replacement for md0.
+
 ## 2026-11-30 10:10 to 11:10: xps13 update and sync after the schulpc reboot; LUKS keyfile wait (Peter via Greeter: "update and sync xps13, check the raid status on schulpc, if necessary reboot schulpc"; then "modify the boot timeout for the usb key" and "apply the same fix to m11x")
 - RAID: sda did NOT come back. Boot log: `ata1: link is slow to respond` from about 7 s, `hardreset failed`, `reset failed, giving up` at 61 s. md0 still `[2/1] [_U]`, now on sdc (the OVEGNA SSD, was sdb; the USB key stick took sda/sdb). Nothing re-added or wiped. Disk replacement is Peter's call.
 - Lease: schulpc, epoch 1. xps13 answered ssh at 10:13 (up 3 days, Peter's Wayland session on seat0 active).
