@@ -1,0 +1,168 @@
+#!/usr/bin/python3 -I
+"""firmware-update: install the firmware fwupd offers, as one step of topgrade-nightly and update-system.
+
+Refreshes the LVFS metadata (signed; fwupd checks the signature), lists the pending updates and installs
+them device by device with fwupd's own safety checks (battery and AC, version and trust rules). Never
+uses --force, --allow-older, --allow-reinstall, --no-safety-check or --ignore-power, and installs only
+releases from the allowed remotes (no lvfs-testing) whose metadata or payload is trusted.
+
+Holds (reported, never installed):
+- plugins or device IDs named with --hold (per-host decisions in nightly.conf);
+- storage firmware (ata, nvme, scsi, emmc) while an md array is degraded or rebuilding;
+- everything on a machine whose first flash has not been watched yet: an unattended run only reports
+  until one run started by a person (update-system, --watched) has installed firmware once.
+
+Prints one line per device ("<name> <old> -> <new>: <outcome>") or "none pending". An update that
+completes at the next boot (UEFI capsule) or needs a reboot to take effect creates the reboot mark,
+which topgrade-nightly treats like a kernel update (reboot gates apply). Exit 0 when every step went
+through or was held or deferred, 1 when a refresh or an install failed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+STORAGE_PLUGINS = {"ata", "nvme", "scsi", "emmc"}
+TRUST_FLAGS = {"trusted-metadata", "trusted-payload"}
+POWER_HINTS = ("ac power", "battery", "power level", "not on ac")
+
+
+def fwupd(exe: str, *args: str, timeout: int = 900) -> subprocess.CompletedProcess:
+    return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout,
+                          stdin=subprocess.DEVNULL)
+
+
+def devices(exe: str, *args: str) -> list[dict]:
+    """Device list of a --json query; [] when fwupd answers 'nothing' (exit 2) or prints no JSON."""
+    r = fwupd(exe, *args, "--json", "--no-unreported-check")
+    if r.returncode not in (0, 2):
+        raise RuntimeError(last_line(r))
+    try:
+        return json.loads(r.stdout or "{}").get("Devices", [])
+    except ValueError:
+        return []
+
+
+def last_line(r: subprocess.CompletedProcess) -> str:
+    lines = [x.strip() for x in (r.stderr + "\n" + r.stdout).splitlines() if x.strip()]
+    return (lines[-1] if lines else f"exit {r.returncode}")[:200]
+
+
+def md_degraded(mdstat: Path) -> bool:
+    """True while any md array misses a member or rebuilds ([2/1] [_U], recovery, resync, reshape)."""
+    try:
+        text = mdstat.read_text()
+    except OSError:
+        return False
+    if any(int(want) != int(have) for want, have in re.findall(r"\[(\d+)/(\d+)\]", text)):
+        return True
+    return bool(re.search(r"\b(recovery|resync|reshape)\b", text))
+
+
+def hold_reason(dev: dict, holds: set[str], storage_hold: bool) -> str:
+    plugin = dev.get("Plugin", "")
+    dev_id = dev.get("DeviceId", "")
+    if plugin in holds:
+        return f"held: plugin {plugin} on the host's hold list"
+    if any(len(h) >= 8 and dev_id.startswith(h) for h in holds):
+        return "held: device on the host's hold list"
+    if storage_hold and plugin in STORAGE_PLUGINS:
+        return "held: storage firmware waits until the RAID mirror is healthy"
+    return ""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--mode", choices=["install", "report"], default="install")
+    ap.add_argument("--hold", default="", help="space-separated fwupd plugins or device IDs (>= 8 chars)")
+    ap.add_argument("--watched", action="store_true", help="a person started this run (update-system)")
+    ap.add_argument("--remotes", default="lvfs vendor-directory", help="remotes whose releases may install")
+    ap.add_argument("--state-dir", type=Path, default=Path("/var/lib/firmware-update"))
+    ap.add_argument("--reboot-mark", type=Path, default=Path("/run/firmware-update/reboot-needed"))
+    ap.add_argument("--mdstat", type=Path, default=Path("/proc/mdstat"))
+    ap.add_argument("--fwupdmgr", default="/usr/bin/fwupdmgr")
+    args = ap.parse_args()
+
+    exe = args.fwupdmgr
+    if not Path(exe).exists():
+        print("fwupd not installed")
+        return 0
+    holds = set(args.hold.split())
+    remotes = set(args.remotes.split())
+    first_done = args.state_dir / "first-flash-done"
+    ok = True
+
+    r = fwupd(exe, "refresh", "-y")
+    if r.returncode not in (0, 2):  # 2: metadata already current
+        print(f"metadata refresh failed ({last_line(r)}); using the cached metadata")
+        ok = False
+    try:
+        pending = devices(exe, "get-updates")
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        print(f"listing updates failed ({e})")
+        return 1
+    if not pending:
+        print("none pending")
+        return 0 if ok else 1
+
+    mode = args.mode
+    gate = ""
+    if mode == "install" and not args.watched and not first_done.exists():
+        mode, gate = "report", "pending: the first flash on this machine waits for a watched run (update-system)"
+    storage_hold = md_degraded(args.mdstat)
+
+    for dev in pending:
+        rels = dev.get("Releases") or []
+        if not rels:
+            continue
+        rel = rels[0]
+        label = f"{dev.get('Name', '?')} {dev.get('Version', '?')} -> {rel.get('Version', '?')}"
+        if rel.get("RemoteId") and rel["RemoteId"] not in remotes:
+            print(f"{label}: skipped, remote {rel['RemoteId']} is not allowed")
+            continue
+        if not TRUST_FLAGS & set(rel.get("Flags", [])):
+            print(f"{label}: skipped, neither metadata nor payload is trusted")
+            continue
+        reason = hold_reason(dev, holds, storage_hold)
+        if reason:
+            print(f"{label}: {reason}")
+            continue
+        if mode == "report":
+            print(f"{label}: {gate or 'pending (report only)'}")
+            continue
+        try:
+            u = fwupd(exe, "update", dev["DeviceId"], "-y", "--no-reboot-check", "--no-unreported-check",
+                      timeout=3600)
+        except subprocess.TimeoutExpired:
+            print(f"{label}: FAILED (no answer from fwupd within 60 min)")
+            ok = False
+            continue
+        if u.returncode != 0:
+            msg = last_line(u)
+            if any(h in msg.lower() for h in POWER_HINTS):
+                print(f"{label}: deferred, fwupd's power check refused ({msg})")
+            else:
+                print(f"{label}: FAILED ({msg})")
+                ok = False
+            continue
+        after = {d.get("DeviceId"): d for d in devices(exe, "get-devices")}.get(dev["DeviceId"], {})
+        args.state_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        first_done.touch()
+        if after.get("Version") == rel.get("Version"):
+            reboot = "needs-reboot" in after.get("Flags", [])
+            print(f"{label}: installed" + (", active after the next reboot" if reboot else ""))
+        else:
+            reboot = True
+            print(f"{label}: staged, installs at the next reboot")
+        if reboot:
+            args.reboot_mark.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            args.reboot_mark.touch()
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

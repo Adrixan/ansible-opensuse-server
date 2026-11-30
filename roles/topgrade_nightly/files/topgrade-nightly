@@ -4,7 +4,7 @@
 # Runs as root from topgrade-nightly.service; interactive runs keep using ~/.config/topgrade.toml.
 # Optional per host (nightly.conf): wait for other nightly jobs, snapshot /etc and the package list,
 # hooks in /etc/topgrade/pre.d and post.d around the update, an Ansible run of chosen roles as the
-# desktop user, a firmware report, and reboot gates (a stick that must be present, a pre-reboot check,
+# desktop user, firmware updates through fwupd (firmware-update), and reboot gates (a stick that must be present, a pre-reboot check,
 # no agent session in a turn, notes for restored sessions).
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -31,7 +31,8 @@ SNAPSHOT_DIR=""           # /etc tarball and package lists before the run (7 kep
 ANSIBLE_USER=""           # run Ansible roles as this user ...
 ANSIBLE_REPO=""           # ... from this clone (only when it is clean on master) ...
 ANSIBLE_ROLES=""          # ... with these enable_<role> flags
-FIRMWARE_REPORT=false     # fwupd: refresh and report available updates, never install
+FIRMWARE=report           # fwupd via firmware-update: off, report (list only) or install
+FIRMWARE_HOLD=""          # fwupd plugins or device IDs never installed here (reported as held)
 REBOOT_REQUIRE_FS_UUID="" # reboot only while this filesystem (the unlock stick) is present
 PRE_REBOOT_CHECK=""       # command that must succeed before a reboot (e.g. the initrd check)
 RC_USER=""                # user whose rc roles gate the reboot (rc quiet) and get reboot notes
@@ -241,10 +242,17 @@ if [[ -n $ANSIBLE_USER && -n $ANSIBLE_REPO && -n $ANSIBLE_ROLES ]]; then
   fi
 fi
 
-if [[ $FIRMWARE_REPORT == true ]] && command -v fwupdmgr >/dev/null; then
-  fwupdmgr refresh --force -y >/dev/null 2>&1 || true
-  fw=$(fwupdmgr get-updates --no-unreported-check -y 2>/dev/null | grep -E '^[├└]─|New version' | sed 's/^[│├└─ ]*//' | paste -sd' ' -)
-  note "firmware: ${fw:-no updates} (report only)"
+# Firmware after everything else, so a failure here never stops the package update. An update that completes
+# at the next boot (UEFI capsule) leaves the reboot mark: it waits for the same reboot gates as a kernel.
+# update-system sets TOPGRADE_NIGHTLY_WATCHED: a person runs it, so the first flash of a machine may happen there.
+readonly FW_REBOOT_MARK=/run/firmware-update/reboot-needed
+if [[ $FIRMWARE != off && -x /usr/local/sbin/firmware-update ]]; then
+  fw_args=(--mode "$FIRMWARE" --hold "$FIRMWARE_HOLD")
+  [[ ${TOPGRADE_NIGHTLY_WATCHED:-} == 1 ]] && fw_args+=(--watched)
+  fw_out=$(/usr/local/sbin/firmware-update "${fw_args[@]}" 2>&1)
+  fw_rc=$?
+  while IFS= read -r line; do [[ -n $line ]] && note "firmware: $line"; done <<<"$fw_out"
+  ((fw_rc == 0)) || rc=1
 fi
 
 summary=$(sed -n '/Summary/,$p' "$out" | tail -n 40)
@@ -252,6 +260,7 @@ summary=$(sed -n '/Summary/,$p' "$out" | tail -n 40)
 needs_reboot=false
 zypper needs-rebooting >/dev/null 2>&1
 [[ $? -eq 102 ]] && needs_reboot=true
+[[ -e $FW_REBOOT_MARK ]] && needs_reboot=true
 if [[ -f $REBOOT_ONCE ]]; then
   needs_reboot=true
   note "reboot: requested once ($(head -n 1 "$REBOOT_ONCE" 2>/dev/null))"
