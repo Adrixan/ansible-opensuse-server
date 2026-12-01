@@ -1,0 +1,133 @@
+---
+# File Accountant: the Rust build (fa-rs) on every workstation, the Python uv tool retired (Peter, 2026-12-01:
+# "Fully retire fa-py on all devices"). The private repo ~/code/file-accountant-rs is cloned or fast-forwarded
+# (skipped with a warning when GitHub is unreachable) and rebuilt with `make install` when its HEAD differs from
+# the stamp: ~/.local/bin/fa-rs plus the link fa -> fa-rs. Where the Python tool is still installed or `fa`
+# points elsewhere, the repo's scripts/retire-python.sh switches once (uv tool uninstall, fa link, cut-over
+# override directory, mcp-shared restart and an endpoint check); it refuses an `fa` that is not the uv entry
+# point. The code archive ~/code/file-accountant stays. mcp-shared serves `fa mcp` (code mode: search, describe,
+# execute, confirm_write, cancel_write). Nothing here reads or writes the books (~/sync/file-accountant).
+# Self-contained, so a machine without the rest of this role can run it alone (m11x: import_role, tasks_from).
+# Rollback: rm ~/.local/bin/fa && uv tool install ~/code/file-accountant, then systemctl --user restart
+# mcp-shared; to keep it, set ai_workstation_file_accountant_rs=false and drop file-accountant from
+# ai_workstation_retired_uv_tools in the hosts file, or the next run retires it again.
+
+- name: Keep the file-accountant-rs checkout present and current
+  ansible.builtin.include_role:
+    name: git_checkout
+  vars:
+    git_checkout_repo: "{{ ai_workstation_fa_rs_repo_url }}"
+    git_checkout_dest: "{{ ai_workstation_fa_rs_repo_dir }}"
+    git_checkout_user: "{{ ai_workstation_user }}"
+    git_checkout_branch: main
+    git_checkout_soft: true
+
+- name: Read the file-accountant-rs checkout revision
+  ansible.builtin.command:
+    argv: [git, -C, "{{ ai_workstation_fa_rs_repo_dir }}", rev-parse, HEAD]
+  become: true
+  become_user: "{{ ai_workstation_user }}"
+  register: ai_workstation_fa_rs_head
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the revision of the installed fa-rs
+  ansible.builtin.slurp:
+    src: "{{ ai_workstation_fa_rs_stamp }}"
+  register: ai_workstation_fa_rs_built
+  failed_when: false
+
+- name: Check for the installed fa-rs binary
+  ansible.builtin.stat:
+    path: "{{ ai_workstation_user_home }}/.local/bin/fa-rs"
+    checksum_algorithm: sha256
+  register: ai_workstation_fa_rs_bin
+
+# System paths first: a hand-installed rustup proxy without a toolchain in ~/.cargo/bin must not shadow cargo.
+# Reports a change (and so restarts mcp-shared) only when the installed binary differs: a commit that leaves the
+# build alone (docs) only moves the stamp.
+- name: Build and install fa-rs (make install = cargo build --release --locked, binary, fa link)
+  ansible.builtin.shell:
+    cmd: make install && sha256sum "$HOME/.local/bin/fa-rs"
+    chdir: "{{ ai_workstation_fa_rs_repo_dir }}"
+  become: true
+  become_user: "{{ ai_workstation_user }}"
+  environment:
+    HOME: "{{ ai_workstation_user_home }}"
+    PATH: "/usr/local/bin:/usr/bin:/bin:{{ ai_workstation_user_home }}/.local/bin"
+  register: ai_workstation_fa_rs_install
+  changed_when: (ai_workstation_fa_rs_install.stdout_lines | last).split()[0] != (ai_workstation_fa_rs_bin.stat.checksum | default(''))
+  when:
+    - not ansible_check_mode
+    - ai_workstation_fa_rs_head.rc == 0
+    - (not ai_workstation_fa_rs_bin.stat.exists)
+      or ((ai_workstation_fa_rs_built.content | default('') | b64decode | trim) != (ai_workstation_fa_rs_head.stdout | trim))
+
+- name: Record the installed fa-rs revision
+  when: ai_workstation_fa_rs_install is succeeded and ai_workstation_fa_rs_install is not skipped
+  become: true
+  become_user: "{{ ai_workstation_user }}"
+  block:
+    - name: Create the state directory for the fa-rs stamp
+      ansible.builtin.file:
+        path: "{{ ai_workstation_fa_rs_stamp | dirname }}"
+        state: directory
+        mode: '0700'
+
+    - name: Write the fa-rs stamp
+      ansible.builtin.copy:
+        dest: "{{ ai_workstation_fa_rs_stamp }}"
+        content: "{{ ai_workstation_fa_rs_head.stdout | trim }}\n"
+        mode: '0600'
+
+- name: Check fa-rs and the fa entry point after the build
+  ansible.builtin.stat:
+    path: "{{ ai_workstation_user_home }}/.local/bin/{{ item }}"
+    follow: false
+  loop: [fa-rs, fa]
+  register: ai_workstation_fa_paths
+
+- name: List the uv tools for the File Accountant switch
+  ansible.builtin.command:
+    argv: [uv, tool, list]
+  become: true
+  become_user: "{{ ai_workstation_user }}"
+  register: ai_workstation_fa_uv_tools
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Retire the Python File Accountant (scripts/retire-python.sh)
+  ansible.builtin.command:
+    argv: ["{{ ai_workstation_fa_rs_repo_dir }}/scripts/retire-python.sh"]
+  become: true
+  become_user: "{{ ai_workstation_user }}"
+  environment:
+    HOME: "{{ ai_workstation_user_home }}"
+    PATH: "/usr/local/bin:/usr/bin:/bin:{{ ai_workstation_user_home }}/.local/bin"
+    XDG_RUNTIME_DIR: "/run/user/{{ ai_workstation_user_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ai_workstation_user_uid }}/bus"
+  register: ai_workstation_fa_retire
+  vars:
+    _fa_rs: "{{ ai_workstation_fa_paths.results[0].stat }}"
+    _fa: "{{ ai_workstation_fa_paths.results[1].stat }}"
+  when:
+    - not ansible_check_mode
+    - _fa_rs.exists
+    - ('file-accountant' in (ai_workstation_fa_uv_tools.stdout | default('') | regex_findall('(?m)^(\S+) v')))
+      or (_fa.exists and (_fa.lnk_target | default('')) != 'fa-rs')
+
+- name: Report the File Accountant switch
+  ansible.builtin.debug:
+    msg: "{{ ai_workstation_fa_retire.stdout_lines }}"
+  when: ai_workstation_fa_retire is changed
+
+- name: Warn that fa-rs is not installed
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ ai_workstation_user_home }}/.local/bin/fa-rs missing (checkout {{ ai_workstation_fa_rs_repo_dir }}
+      not available); the Python File Accountant stays until a run can build fa-rs.
+  when:
+    - not ansible_check_mode
+    - not ai_workstation_fa_paths.results[0].stat.exists

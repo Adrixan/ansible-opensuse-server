@@ -345,6 +345,11 @@
 - name: Remove the retired SearXNG
   ansible.builtin.import_tasks: searxng.yml
 
+# Before retired.yml: fa-rs must be in place before the Python File Accountant goes
+- name: Install the Rust File Accountant and retire the Python tool
+  ansible.builtin.import_tasks: file_accountant.yml
+  when: ai_workstation_file_accountant_rs | bool
+
 - name: Remove what retired workstation roles installed (travel stack, educator role)
   ansible.builtin.import_tasks: retired.yml
 

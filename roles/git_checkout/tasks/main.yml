@@ -1,8 +1,9 @@
 ---
 # Helper role: keep a user's git checkout present and current.
 # Inputs: git_checkout_repo (URL), git_checkout_dest, git_checkout_user, git_checkout_branch (default main),
-# git_checkout_pull (default true). Clones as the user when the directory is missing; afterwards only
-# fast-forwards while the checkout is clean on that branch (git-ff-clean.sh), never resets or switches.
+# git_checkout_pull (default true), git_checkout_soft (default false: a failed clone or fetch then only warns).
+# Clones as the user when the directory is missing; afterwards only fast-forwards while the checkout is clean
+# on that branch (git-ff-clean.sh), never resets or switches. SSH runs in batch mode (never prompts).
 
 - name: Check for the checkout {{ git_checkout_dest }}
   ansible.builtin.stat:
@@ -17,8 +18,11 @@
     update: false
   environment:
     GIT_TERMINAL_PROMPT: "0"
+    GIT_SSH_COMMAND: ssh -o BatchMode=yes -o ConnectTimeout=20
   become: true
   become_user: "{{ git_checkout_user }}"
+  register: git_checkout_clone_result
+  ignore_errors: "{{ git_checkout_soft | default(false) | bool }}"
   when: not git_checkout_stat.stat.exists
 
 - name: Fast-forward {{ git_checkout_dest }} while it is clean on its branch
@@ -26,11 +30,22 @@
     argv: [bash, "{{ role_path }}/files/git-ff-clean.sh", "{{ git_checkout_dest }}", "{{ git_checkout_branch | default('main') }}"]
   environment:
     GIT_TERMINAL_PROMPT: "0"
+    GIT_SSH_COMMAND: ssh -o BatchMode=yes -o ConnectTimeout=20
   become: true
   become_user: "{{ git_checkout_user }}"
   register: git_checkout_pull_result
   changed_when: "'CHANGED' in git_checkout_pull_result.stdout"
+  failed_when:
+    - git_checkout_pull_result.rc != 0
+    - not (git_checkout_soft | default(false) | bool)
   when:
     - git_checkout_stat.stat.exists
     - git_checkout_pull | default(true) | bool
     - not ansible_check_mode
+
+- name: Warn that {{ git_checkout_repo }} could not be fetched
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ git_checkout_repo }} not reachable, {{ git_checkout_dest }} left as it is:
+      {{ (git_checkout_clone_result.msg | default('') ~ ' ' ~ git_checkout_pull_result.stderr | default('')) | trim | truncate(300) }}
+  when: (git_checkout_clone_result is failed) or ((git_checkout_pull_result.rc | default(0)) != 0)
