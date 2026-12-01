@@ -47,6 +47,7 @@ enable_virtualbox: false
 enable_pocket_newspaper: false
 enable_offline_vault: false
 enable_raid_alerts: false
+enable_file_accountant: false     # fa-rs alone, for machines without ai_workstation (which includes it)
 
 # Docker group members (docker role); grants root-equivalent access
 docker_users:

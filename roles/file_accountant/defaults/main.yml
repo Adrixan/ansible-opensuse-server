@@ -1,0 +1,8 @@
+---
+# File Accountant in Rust (fa-rs) from the private repo; see tasks/main.yml. ai_workstation passes its own user vars.
+file_accountant_user: "{{ target_user | default('Adrixan') }}"
+file_accountant_user_home: "{{ target_user_home | default('/home/' + file_accountant_user) }}"
+file_accountant_user_uid: "{{ target_user_uid | default(1000) }}"
+file_accountant_repo_url: git@github.com:Adrixan/file-accountant-rs.git
+file_accountant_repo_dir: "{{ file_accountant_user_home }}/code/file-accountant-rs"
+file_accountant_stamp: "{{ file_accountant_user_home }}/.local/state/ansible-opensuse-server/fa-rs.rev"

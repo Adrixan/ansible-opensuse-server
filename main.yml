@@ -255,3 +255,9 @@
         name: raid_alerts
       when: enable_raid_alerts | default(false) | bool
       tags: [raid_alerts]
+
+    - name: Include file_accountant role
+      ansible.builtin.include_role:
+        name: file_accountant
+      when: enable_file_accountant | default(false) | bool
+      tags: [file_accountant]
