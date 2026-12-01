@@ -1,17 +1,30 @@
 ---
-# Trip planning and the educator role moved off the workstations (2026-11-04, Peter). Removes what this role
-# installed for them: the travel MCP servers (uv tools and Node prefixes), the workstation-travel Claude plugin
-# and the predefined rc roles "travel" and "educator". trip-scout and trip-planner-client are left alone
-# (installed by hand for development); the edupub CLI stays (role edu_publisher, timer off). GPX files in
-# ~/Documents/Routes are user data and stay.
+# Trip planning and the educator role moved off the workstations (2026-11-04, Peter); later retirements are
+# listed in defaults/main.yml. Removes what this role installed for them: the travel MCP servers (uv tools and
+# Node prefixes), the workstation-travel Claude plugin and the predefined rc roles "travel" and "educator".
+# trip-scout and trip-planner-client are left alone (installed by hand for development); the edupub CLI stays
+# (role edu_publisher, timer off). GPX files in ~/Documents/Routes are user data and stay.
 
+# Listed again: tasks earlier in this run may have removed tools (file_accountant.yml)
+- name: List the uv tools for the retirement check
+  ansible.builtin.command:
+    argv: [uv, tool, list]
+  become: true
+  become_user: "{{ ai_workstation_user }}"
+  register: ai_workstation_uv_tool_list_retired
+  changed_when: false
+  check_mode: false
+
+# The Python File Accountant goes only where fa-rs is in place (file_accountant.yml), never leaving no `fa`
 - name: Uninstall the retired uv MCP tools
   ansible.builtin.command:
     argv: [uv, tool, uninstall, "{{ item }}"]
   become: true
   become_user: "{{ ai_workstation_user }}"
   loop: "{{ ai_workstation_retired_uv_tools }}"
-  when: item in (ai_workstation_uv_tool_list.stdout | regex_findall('(?m)^(\\S+) v'))
+  when:
+    - item in (ai_workstation_uv_tool_list_retired.stdout | regex_findall('(?m)^(\\S+) v'))
+    - item != 'file-accountant' or (ai_workstation_fa_paths.results[0].stat.exists | default(false))
 
 - name: Remove the override files of the retired uv MCP tools
   ansible.builtin.file:
