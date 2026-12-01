@@ -42,3 +42,7 @@ topgrade_nightly_rc_user: ""            # rc roles of this user gate the reboot 
 topgrade_nightly_rc_quiet_wait_min: 60
 topgrade_nightly_post_boot_urls: []   # local URLs that must answer after an unattended reboot
 topgrade_nightly_post_boot_check: ""  # command after an unattended reboot; output goes into the report
+# Final retry pass (Peter, 2026-12-01): the topgrade run or a post hook that failed on the network runs again,
+# this many minutes apart, up to this many attempts in all; recovered = warning, still failing = failed run
+topgrade_nightly_retry_wait_min: 5
+topgrade_nightly_retry_attempts: 3

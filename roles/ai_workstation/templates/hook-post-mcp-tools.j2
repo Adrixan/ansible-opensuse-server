@@ -1,23 +1,67 @@
+#jinja2: comment_start_string:'[#', comment_end_string:'#]'
 #!/usr/bin/env bash
 # {{ ansible_managed }}
-# topgrade-nightly post hook (ai_workstation, consolidation C5): upgrade the uv-managed MCP tools of
-# {{ ai_workstation_user }} (uv's exclude-newer in the yadm uv.toml keeps the 24 h cooldown) and reload
-# mcp-shared only when something changed. Last line: the note in the run summary.
+# topgrade-nightly post hook (ai_workstation, consolidation C5): upgrade the uv-managed tools of
+# {{ ai_workstation_user }} one by one and reload mcp-shared when something changed. uv's exclude-newer in the
+# yadm uv.toml keeps the 24 h cooldown.
+# One tool at a time (2026-12-01: pypi.org/simple/oci/ stalled for two minutes and `uv tool upgrade --all` failed
+# the whole step): uv retries each request itself (UV_HTTP_RETRIES, read timeout UV_HTTP_TIMEOUT); a tool that still
+# fails on the network is tried once more after HOOK_NET_WAIT seconds; topgrade-nightly reruns a hook that failed on
+# the network in its final retry pass, minutes later. Prints one line per tool that did not stay unchanged; the
+# last line is the note in the run summary: CHANGED, UP_TO_DATE, WARN (recovered) or FAILED (exit 1).
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-home=$(getent passwd {{ ai_workstation_user | quote }} | cut -d: -f6) || exit 1
-uid=$(id -u {{ ai_workstation_user | quote }}) || exit 1
+UV=${HOOK_UV:-/usr/bin/uv}               # tests point these at fakes
+NET_WAIT=${HOOK_NET_WAIT:-120}
+RUN_AS=${HOOK_RUN_AS:-{{ ai_workstation_user | quote }}}
+# Network trouble as uv, curl and npm report it; anything else fails at once.
+NET_RE='timed out|timeout|Failed to fetch|error sending request|[Cc]onnection (reset|refused|closed)|dns error|failed to lookup address|[Nn]ame resolution|[Nn]etwork is unreachable|[Tt][Ll][Ss] handshake|status code:? 5[0-9][0-9]|server error \(5[0-9][0-9]|Service Unavailable|Bad Gateway'
+uv_env=(UV_HTTP_TIMEOUT=120 UV_HTTP_CONNECT_TIMEOUT=30 UV_HTTP_RETRIES=5)
 as_user() {
-  runuser -u {{ ai_workstation_user | quote }} -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"
+  if [[ $RUN_AS == "$(id -un)" ]]; then env "${uv_env[@]}" "$@"; return; fi
+  local home uid
+  home=$(getent passwd "$RUN_AS" | cut -d: -f6) && uid=$(id -u "$RUN_AS") || return 1
+  runuser -u "$RUN_AS" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+    "${uv_env[@]}" "$@"
 }
-out=$(as_user timeout 30m /usr/bin/uv tool upgrade --all 2>&1); rc=$?
-printf '%s\n' "$out" | tail -n 15
-if ((rc != 0)); then echo "FAILED: uv tool upgrade --all exited $rc"; exit 1; fi
-updated=$(grep -cE '^(Updated|Upgraded|Installed) ' <<<"$out")
-if ((updated > 0)); then
+first_error() { grep -m1 -iE 'error|failed|cause' <<<"$1" | tr -s ' ' | cut -c1-160; }
+
+if ! list=$(as_user "$UV" tool list 2>&1); then
+  printf '%s\n' "$list" | tail -n 5
+  echo "FAILED: uv tool list ($(first_error "$list"))"; exit 1
+fi
+mapfile -t tools < <(awk '/^[A-Za-z0-9._-]+ v[0-9]/ {print $1}' <<<"$list")
+upgraded=() recovered=() failed=() net_down=no
+for tool in "${tools[@]}"; do
+  out=$(as_user timeout 15m "$UV" tool upgrade "$tool" 2>&1); rc=$?
+  if ((rc != 0)) && grep -qE "$NET_RE" <<<"$out"; then
+    if [[ $net_down == no ]]; then
+      echo "$tool: network error, retry in ${NET_WAIT}s ($(first_error "$out"))"
+      sleep "$NET_WAIT"
+      out=$(as_user timeout 15m "$UV" tool upgrade "$tool" 2>&1); rc=$?
+      if ((rc == 0)); then recovered+=("$tool"); else net_down=yes; fi   # two misses: the rest get one try each
+    fi
+  fi
+  if ((rc != 0)); then
+    kind=error; grep -qE "$NET_RE" <<<"$out" && kind=network
+    echo "$tool: FAILED ($kind: $(first_error "$out"))"
+    failed+=("$tool")
+  elif grep -qE '^(Updated|Upgraded|Installed) ' <<<"$out"; then
+    echo "$tool: $(grep -m1 -E '^(Updated|Upgraded|Installed) ' <<<"$out" | cut -c1-120)"
+    upgraded+=("$tool")
+  fi
+done
+if ((${#upgraded[@]})) && [[ -z ${HOOK_UV:-} ]]; then
   as_user systemctl --user try-restart mcp-shared.service || { echo "FAILED: mcp-shared restart"; exit 1; }
-  echo "CHANGED: $updated uv tool(s) upgraded, mcp-shared reloaded"
+fi
+summary="${#upgraded[@]} of ${#tools[@]} uv tools upgraded${upgraded[*]:+ (${upgraded[*]})}"
+if ((${#failed[@]})); then
+  echo "FAILED: uv tools ${failed[*]} ($summary${recovered[*]:+; recovered after a network error: ${recovered[*]}})"; exit 1
+elif ((${#recovered[@]})); then
+  echo "WARN: ${recovered[*]} recovered after a network error; $summary${upgraded[*]:+, mcp-shared reloaded}"
+elif ((${#upgraded[@]})); then
+  echo "CHANGED: $summary, mcp-shared reloaded"
 else
-  echo "UP_TO_DATE: uv tools"
+  echo "UP_TO_DATE: uv tools (${#tools[@]})"
 fi
