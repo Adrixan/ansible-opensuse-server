@@ -1,0 +1,42 @@
+# {{ ansible_managed }}
+# No secrets here: the web login, API key, JWT key and the Soulseek account come from
+# {{ slskd_conf_dir }}/secrets.env (root, 0600) through the unit's environment.
+remote_configuration: false
+remote_file_management: false
+flags:
+  no_version_check: true          # updates come from slskd-update with the cooldown
+  no_connect: {{ (not slskd_account_present) | lower }}        # true until a Soulseek account is configured
+directories:
+  incomplete: {{ slskd_data_root }}/incomplete
+  downloads: {{ slskd_data_root }}/downloads
+shares:
+  directories: {{ slskd_shares | to_json }}
+  filters:
+    - \.ini$
+    - Thumbs.db$
+    - \.DS_Store$
+    - (^|/)\.
+transfers:
+  upload:
+    slots: {{ slskd_upload_slots }}
+    speed_limit: {{ slskd_upload_speed_limit_kib }}
+  download:
+    slots: {{ slskd_download_slots }}
+    speed_limit: {{ slskd_download_speed_limit_kib }}
+web:
+  port: {{ slskd_web_port }}
+  ip_address: 127.0.0.1
+  https:
+    disabled: true
+  authentication:
+    disabled: false
+retention:
+  logs: 30
+logger:
+  no_color: true
+soulseek:
+  description: {{ slskd_description | to_json }}
+  listen_ip_address: 0.0.0.0
+  listen_port: {{ slskd_listen_port }}
+  distributed_network:
+    child_limit: 10

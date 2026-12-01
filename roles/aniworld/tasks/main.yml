@@ -1,0 +1,261 @@
+---
+# AniWorld-Downloader as a native, hardened systemd service (see defaults/main.yml). Check mode reports the
+# package, file and unit changes; the build itself (aniworld-update) and the database steps run only live.
+# Rollback: systemctl disable --now aniworld; rm -rf /opt/aniworld /etc/aniworld
+# /etc/systemd/system/aniworld.service /etc/topgrade/post.d/70-aniworld; the state dir /var/lib/aniworld and
+# the downloads stay until removed by hand.
+
+- name: Install the AniWorld-Downloader runtime packages
+  community.general.zypper:
+    name: "{{ aniworld_packages }}"
+    state: present
+
+- name: List the installed ffmpeg CLI packages
+  ansible.builtin.command:
+    argv: [rpm, -qa, --qf, '%{NAME}\n', 'ffmpeg-[0-9]*']
+  register: aniworld_ffmpeg_installed
+  changed_when: false
+  check_mode: false
+
+# Packman's ffmpeg-N CLI packages conflict on /usr/bin/ffmpeg and all provide ffmpeg-tools: swap them in one
+# transaction, so packages that need ffmpeg-tools (yt-dlp) stay; a separate removal would take them along
+- name: Install {{ aniworld_ffmpeg_package }} in place of other ffmpeg CLI packages
+  community.general.zypper:
+    name: >-
+      {{ [aniworld_ffmpeg_package]
+         + aniworld_ffmpeg_installed.stdout_lines | reject('equalto', aniworld_ffmpeg_package) | map('regex_replace', '^', '-') | list }}
+    state: present
+    disable_recommends: true
+
+- name: Create the shared media group
+  ansible.builtin.group:
+    name: "{{ aniworld_media_group }}"
+    system: true
+
+- name: Create the aniworld group
+  ansible.builtin.group:
+    name: "{{ aniworld_group }}"
+    system: true
+  when: aniworld_system_user | bool
+
+- name: Create the aniworld service user
+  ansible.builtin.user:
+    name: "{{ aniworld_user }}"
+    group: "{{ aniworld_group }}"
+    groups: ["{{ aniworld_media_group }}"]
+    append: true
+    system: true
+    home: "{{ aniworld_state_dir }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+    comment: AniWorld-Downloader
+  when: aniworld_system_user | bool
+
+
+- name: Add the media group to the listed users
+  ansible.builtin.user:
+    name: "{{ item }}"
+    groups: ["{{ aniworld_media_group }}"]
+    append: true
+  loop: "{{ aniworld_media_members }}"
+  # In check mode the group may not exist yet
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Create the program and configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - "{{ aniworld_root }}"
+    - "{{ aniworld_conf_dir }}"
+
+- name: Create the state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ aniworld_user }}"
+    group: "{{ aniworld_group }}"
+    mode: '0700'
+  loop:
+    - "{{ aniworld_state_dir }}"
+    - "{{ aniworld_state_dir }}/.aniworld"
+
+- name: Hand the state directory to the service account (files of an earlier account)
+  ansible.builtin.file:
+    path: "{{ aniworld_state_dir }}"
+    state: directory
+    owner: "{{ aniworld_user }}"
+    group: "{{ aniworld_group }}"
+    recurse: true
+  when: not ansible_check_mode
+
+- name: Create the media parent directory
+  ansible.builtin.file:
+    path: "{{ aniworld_download_root | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create the download folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ aniworld_user }}"
+    group: "{{ aniworld_media_group }}"
+    mode: '2775'
+  loop: "{{ [aniworld_download_root] + aniworld_custom_paths | map(attribute='folder') | map('regex_replace', '^', aniworld_download_root ~ '/') | list }}"
+
+- name: Install the release cooldown helper (shared with topgrade_nightly)
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown"
+    dest: /usr/local/libexec/release-past-cooldown
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install aniworld-update and the custom path helper
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: aniworld-update, dest: /usr/local/sbin/aniworld-update, mode: '0755' }
+    - { src: aniworld-configure.py, dest: /usr/local/libexec/aniworld-configure.py, mode: '0644' }
+
+- name: Write the app settings
+  ansible.builtin.copy:
+    dest: "{{ aniworld_conf_dir }}/aniworld.env"
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible (role aniworld), changes are overwritten
+      {% for key, value in (aniworld_settings | combine(aniworld_settings_host)) | dictsort %}
+      {{ key }}="{{ value }}"
+      {% endfor %}
+  notify: Restart aniworld
+
+# Generated once on the host, never in a repo: the web UI admin (read it with sudo)
+- name: Generate the web UI admin credentials
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      umask 077
+      pass=$(openssl rand -base64 33 | tr -d '/+=\n' | cut -c1-32)
+      printf 'ANIWORLD_WEB_ADMIN_USER=%s\nANIWORLD_WEB_ADMIN_PASS=%s\n' "$ADMIN" "$pass" > secrets.env.new
+      mv secrets.env.new secrets.env
+    chdir: "{{ aniworld_conf_dir }}"
+    creates: "{{ aniworld_conf_dir }}/secrets.env"
+    executable: /bin/bash
+  environment:
+    ADMIN: "{{ aniworld_web_admin_user }}"
+  when: not ansible_check_mode
+
+- name: Keep the credentials root-only
+  ansible.builtin.file:
+    path: "{{ aniworld_conf_dir }}/secrets.env"
+    owner: root
+    group: root
+    mode: '0600'
+  when: not ansible_check_mode
+
+- name: Seed the database from {{ aniworld_import_db }}
+  ansible.builtin.copy:
+    src: "{{ aniworld_import_db }}"
+    dest: "{{ aniworld_state_dir }}/.aniworld/aniworld.db"
+    owner: "{{ aniworld_user }}"
+    group: "{{ aniworld_group }}"
+    mode: '0600'
+    force: false
+  when: aniworld_import_db | length > 0
+
+- name: Install or update AniWorld-Downloader (newest release past the cooldown)
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/aniworld-update]
+  environment:
+    ANIWORLD_ROOT: "{{ aniworld_root }}"
+    ANIWORLD_CONF: "{{ aniworld_conf_dir }}"
+    ANIWORLD_PYTHON: "{{ aniworld_python }}"
+    ANIWORLD_USER: "{{ aniworld_user }}"
+    ANIWORLD_PORT: "{{ aniworld_port | string }}"
+    ANIWORLD_COOLDOWN_HOURS: "{{ aniworld_cooldown_hours | string }}"
+  register: aniworld_update
+  changed_when: (aniworld_update.stdout_lines | last | default('')) is match('(CHANGED|INSTALLED):')
+  when: not ansible_check_mode
+
+- name: Report the AniWorld-Downloader update
+  ansible.builtin.debug:
+    msg: "{{ aniworld_update.stdout_lines | last | default('') }}"
+  when: not ansible_check_mode
+
+# A transient unit with its own /tmp like the service (the app logs to /tmp/aniworld.log)
+- name: Set the download presets per site
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --quiet
+      - --wait
+      - --pipe
+      - --collect
+      - "--uid={{ aniworld_user }}"
+      - "--gid={{ aniworld_group }}"
+      - -p
+      - PrivateTmp=yes
+      - "--setenv=HOME={{ aniworld_state_dir }}"
+      - "{{ aniworld_root }}/current/bin/python"
+      - -I
+      - /usr/local/libexec/aniworld-configure.py
+      - "{{ aniworld_download_root }}"
+      - "{{ aniworld_custom_paths | to_json }}"
+  register: aniworld_presets_result
+  changed_when: (aniworld_presets_result.stdout | from_json).changed | length > 0
+  notify: Restart aniworld
+  when: not ansible_check_mode
+
+- name: Install the aniworld unit
+  ansible.builtin.template:
+    src: aniworld.service.j2
+    dest: /etc/systemd/system/aniworld.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart aniworld
+
+- name: Enable and start aniworld
+  ansible.builtin.systemd_service:
+    name: aniworld.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  # In check mode the unit file is not written yet
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Install or remove the nightly update hook
+  ansible.builtin.copy:
+    dest: /etc/topgrade/post.d/70-aniworld
+    owner: root
+    group: root
+    mode: '0755'
+    content: |
+      #!/bin/sh
+      # Managed by Ansible (role aniworld), changes are overwritten
+      # topgrade-nightly post hook (role aniworld): update AniWorld-Downloader past the cooldown.
+      export ANIWORLD_ROOT={{ aniworld_root }} ANIWORLD_CONF={{ aniworld_conf_dir }} ANIWORLD_PYTHON={{ aniworld_python }}
+      export ANIWORLD_USER={{ aniworld_user }} ANIWORLD_PORT={{ aniworld_port }} ANIWORLD_COOLDOWN_HOURS={{ aniworld_cooldown_hours }}
+      exec /usr/local/sbin/aniworld-update
+  when: aniworld_post_hook | bool
+
+- name: Apply the unit change before an old service account goes
+  ansible.builtin.meta: flush_handlers
+
+- name: Remove the dedicated aniworld user when the service runs as another account
+  ansible.builtin.user:
+    name: aniworld
+    state: absent
+  when: not aniworld_system_user | bool and aniworld_user != 'aniworld'

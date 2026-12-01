@@ -1,0 +1,72 @@
+# {{ ansible_managed }}
+# slskd: web UI on 127.0.0.1:{{ slskd_web_port }} (SSH forward), Soulseek peers on {{ slskd_listen_port }}/tcp.
+[Unit]
+Description=slskd Soulseek client (web UI 127.0.0.1:{{ slskd_web_port }})
+Documentation=https://github.com/slskd/slskd
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ slskd_user }}
+Group={{ slskd_group }}
+SupplementaryGroups={{ slskd_media_group }}
+UMask=0002
+Environment=HOME={{ slskd_state_dir }}
+Environment=SLSKD_APP_DIR={{ slskd_state_dir }}
+Environment=SLSKD_CONFIG={{ slskd_conf_dir }}/slskd.yml
+Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR={{ slskd_state_dir }}/.net
+Environment=DOTNET_gcServer=0
+Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
+EnvironmentFile={{ slskd_conf_dir }}/secrets.env
+WorkingDirectory={{ slskd_root }}/current
+ExecStart={{ slskd_root }}/current/slskd
+Restart=on-failure
+RestartSec=30
+StateDirectory={{ slskd_state_dir | basename }}
+StateDirectoryMode=0700
+
+# Sandbox: read-only system, writes only to the state and Soulseek data dirs, shares read-only
+ProtectSystem=strict
+# /home is an empty tmpfs (listed paths are mounted into it); with a login account as the service user its
+# keys, D-Bus and systemd user sockets and other processes stay out of reach
+ProtectHome=tmpfs
+InaccessiblePaths=-/run/user
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ReadWritePaths={{ slskd_data_root }}
+{% for share in slskd_shares %}
+BindReadOnlyPaths={{ share }}
+{% endfor %}
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+MemoryHigh={{ slskd_memory_high }}
+MemoryMax={{ slskd_memory_max }}
+MemorySwapMax=0
+CPUQuota={{ slskd_cpu_quota }}
+CPUWeight=50
+Nice=10
+IOSchedulingClass=idle
+TasksMax=256
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

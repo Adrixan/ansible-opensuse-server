@@ -1,0 +1,54 @@
+---
+# slskd (Soulseek client daemon with a web UI, github.com/slskd/slskd, AGPL-3.0) from the official
+# self-contained linux-x64 release zip (no distribution package exists; .NET is bundled), sha256 from the
+# GitHub release metadata. One directory per release under slskd_root/releases, the link `current` to the
+# active one, a hardened systemd unit as user slskd. Updates: /usr/local/sbin/slskd-update (newest stable
+# release past the cooldown, checksum, start test, health check, rollback), run by this role and by the
+# topgrade-nightly post hook 71-slskd.
+
+# Account the service runs as. Default: a dedicated system user. slskd_system_user: false runs it as an
+# existing login account (m11x: Peter, 2026-12-01: "all tools run as user Adrixan"); the unit then still hides
+# /home (only listed paths are mounted), /run/user and the account's other processes, and the dedicated user
+# slskd is removed if an earlier run created it.
+slskd_user: slskd
+slskd_group: "{{ slskd_user }}"
+slskd_system_user: true
+slskd_media_group: media
+slskd_media_members: []
+slskd_root: /opt/slskd
+slskd_state_dir: /var/lib/slskd
+slskd_conf_dir: /etc/slskd
+slskd_data_root: /srv/media/soulseek
+slskd_cooldown_hours: 24
+# .NET loads the system ICU (libicuNN, versioned name, present with any desktop or base pattern)
+slskd_packages: [curl, unzip]
+
+# Web UI: plain HTTP on loopback only (reach it with an SSH forward); its login and API key are generated
+# on the host into slskd_conf_dir/secrets.env (root, 0600)
+slskd_web_port: 5030
+slskd_web_admin_user: admin
+
+# Soulseek network account: from the controller's environment (yadm-encrypted ~/.config/ai/env.local);
+# without it slskd starts with flags.no_connect and does not log in
+slskd_slsk_username: "{{ lookup('env', 'SLSKD_SLSK_USERNAME') }}"
+slskd_slsk_password: "{{ lookup('env', 'SLSKD_SLSK_PASSWORD') }}"
+slskd_listen_port: 50300
+slskd_description: "slskd"
+
+# Shared folders, bind-mounted read-only into the service (also from /home). [] shares nothing; never a
+# folder with private data. Missing folders are created for the service account.
+slskd_shares: []
+# Opens slskd_listen_port/tcp in this firewalld zone (LAN reach; the internet needs the router's forward)
+slskd_firewalld_open: false
+slskd_firewalld_zone: public
+
+# Limits sized for a 32 Mbit/s uplink shared with other duties
+slskd_upload_slots: 2
+slskd_upload_speed_limit_kib: 256
+slskd_download_slots: 4
+slskd_download_speed_limit_kib: 2048
+
+slskd_memory_high: 384M
+slskd_memory_max: 640M
+slskd_cpu_quota: 50%
+slskd_post_hook: true
