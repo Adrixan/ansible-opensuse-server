@@ -89,7 +89,7 @@
          or (ai_workstation_mcp_node_update.results | default([]) | selectattr('changed') | list | length > 0)
          or (ai_workstation_pho_checkout.changed | default(false)) or (ai_workstation_pho_entry.changed | default(false))
          or (ai_workstation_pho_deps.changed | default(false))
-         or (ai_workstation_fa_rs_install.changed | default(false)) }}
+         or (file_accountant_install.changed | default(false)) }}
   become: true
   become_user: "{{ ai_workstation_user }}"
   environment:

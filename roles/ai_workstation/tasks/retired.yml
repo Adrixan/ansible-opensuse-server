@@ -5,7 +5,7 @@
 # trip-scout and trip-planner-client are left alone (installed by hand for development); the edupub CLI stays
 # (role edu_publisher, timer off). GPX files in ~/Documents/Routes are user data and stay.
 
-# Listed again: tasks earlier in this run may have removed tools (file_accountant.yml)
+# Listed again: tasks earlier in this run may have removed tools (role file_accountant)
 - name: List the uv tools for the retirement check
   ansible.builtin.command:
     argv: [uv, tool, list]
@@ -15,7 +15,7 @@
   changed_when: false
   check_mode: false
 
-# The Python File Accountant goes only where fa-rs is in place (file_accountant.yml), never leaving no `fa`
+# The Python File Accountant goes only where fa-rs is in place (role file_accountant), never leaving no `fa`
 - name: Uninstall the retired uv MCP tools
   ansible.builtin.command:
     argv: [uv, tool, uninstall, "{{ item }}"]
@@ -24,7 +24,7 @@
   loop: "{{ ai_workstation_retired_uv_tools }}"
   when:
     - item in (ai_workstation_uv_tool_list_retired.stdout | regex_findall('(?m)^(\\S+) v'))
-    - item != 'file-accountant' or (ai_workstation_fa_paths.results[0].stat.exists | default(false))
+    - item != 'file-accountant' or (file_accountant_paths.results[0].stat.exists | default(false))
 
 - name: Remove the override files of the retired uv MCP tools
   ansible.builtin.file:

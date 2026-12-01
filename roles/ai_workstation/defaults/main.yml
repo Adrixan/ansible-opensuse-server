@@ -36,12 +36,9 @@ ai_workstation_dragtokens_ech_proxy: true
 ai_workstation_dragtokens_ech_proxy_host: "127.0.0.1"
 ai_workstation_dragtokens_ech_proxy_port: 4097
 
-# File Accountant in Rust (tasks/file_accountant.yml; Peter, 2026-12-01: fa-py retired on all devices).
-# false in a hosts file keeps the Python tool there (rollback: see the task file header).
+# File Accountant in Rust (role file_accountant; Peter, 2026-12-01: fa-py retired on all devices).
+# false in a hosts file keeps the Python tool there (rollback: see roles/file_accountant/tasks/main.yml).
 ai_workstation_file_accountant_rs: true
-ai_workstation_fa_rs_repo_url: git@github.com:Adrixan/file-accountant-rs.git
-ai_workstation_fa_rs_repo_dir: "{{ ai_workstation_user_home }}/code/file-accountant-rs"
-ai_workstation_fa_rs_stamp: "{{ ai_workstation_user_home }}/.local/state/ansible-opensuse-server/fa-rs.rev"
 
 # MCP server runtimes. Harness configs are owned by yadm:
 #   ~/.config/ai/claude-plugins (Claude Code plugin), ~/.gemini/config/mcp_config.json##template,
@@ -277,7 +274,7 @@ ai_workstation_mcp_shared_servers:
     env:
       GARMIN_ENABLED_TOOLS: "{{ ai_workstation_garmin_tools | join(',') }}"
       GARMIN_FIT_DOWNLOAD_DIR: "{{ ai_workstation_garmin_data_dir }}"
-  # Own projects: PTSD built by hand from ~/code/PTSD, File Accountant = fa-rs (tasks/file_accountant.yml,
+  # Own projects: PTSD built by hand from ~/code/PTSD, File Accountant = fa-rs (role file_accountant,
   # `fa` links to fa-rs, code mode); both hold confidential data (minors' submissions, client books) and keep
   # their confirm tokens server-side
   - name: ptsd
@@ -475,7 +472,7 @@ ai_workstation_claude_rc_autostart: true
 # Dropped in the consolidation of 2026-11-28 (Peter, C1: 2 calls or fewer in 30 days): markitdown,
 # youtube-transcript, gcloud, gcloud-observability, nasa, thunderbird (the bridge and the add-on file).
 # The Python File Accountant (Peter, 2026-12-01: "Fully retire fa-py on all devices"): fa-rs replaces it
-# (tasks/file_accountant.yml); removed here only where fa-rs is in place.
+# (role file_accountant); removed here only where fa-rs is in place.
 ai_workstation_retired_uv_tools: [oebb-mcp-server, openroute-mcp, serena-agent, mcp-server-docker, mcp-server-git,
                                   markitdown-mcp, mcp-youtube-transcript, file-accountant]
 ai_workstation_retired_node_servers:
