@@ -1,0 +1,66 @@
+---
+# AniWorld-Downloader (PyPI `aniworld`, github.com/phoenixthrush/AniWorld-Downloader, MIT) as a native
+# service: a uv venv per release under aniworld_root, the link `current` to the active one, patchright's
+# Chromium in each venv's browsers/, a hardened systemd unit on 127.0.0.1 only.
+# Updates: /usr/local/sbin/aniworld-update (newest PyPI release past the cooldown, wheels only, osv-scanner
+# gate, health check, rollback), run by this role and by the topgrade-nightly post hook 70-aniworld.
+
+# Account the service runs as. Default: a dedicated system user. aniworld_system_user: false runs it as an
+# existing login account (m11x: Peter, 2026-12-01: "all tools run as user Adrixan"); the unit then still hides
+# /home (only listed paths are mounted), /run/user and the account's other processes, and the dedicated user
+# aniworld is removed if an earlier run created it.
+aniworld_user: aniworld
+aniworld_group: "{{ aniworld_user }}"
+aniworld_system_user: true
+aniworld_media_group: media
+# Users added to the media group, e.g. the desktop user who moves finished files ([] keeps groups as they are)
+aniworld_media_members: []
+aniworld_port: 18080
+aniworld_root: /opt/aniworld
+aniworld_state_dir: /var/lib/aniworld
+aniworld_conf_dir: /etc/aniworld
+aniworld_download_root: /srv/media/aniworld
+aniworld_python: /usr/bin/python3
+aniworld_cooldown_hours: 24
+
+# The CLI from Packman's versioned ffmpeg package; any other ffmpeg-N CLI package (they conflict on
+# /usr/bin/ffmpeg) is replaced. Libraries (libavcodecNN) are not touched.
+aniworld_ffmpeg_package: ffmpeg-8
+aniworld_packages:
+  - python3
+  - uv
+  - curl
+  - xorg-x11-server-Xvfb   # headed Chromium for captchas on a machine without a display for the service
+  - osv-scanner            # audit gate in aniworld-update
+
+# Folders under aniworld_download_root, and the app's custom paths (download dialog presets per site)
+aniworld_custom_paths:
+  - { name: Anime, folder: anime, sites: aniworld }
+  - { name: Serien, folder: serien, sites: sto }
+  - { name: Filme, folder: filme, sites: "megakino,moflix,filmpalast,filmo,kinox,burningseries" }
+  - { name: Manga, folder: manga, sites: mangafire }
+
+# App settings (process environment wins over the app's own .env, so UI changes last until a restart)
+aniworld_settings:
+  ANIWORLD_DOWNLOAD_PATH: "{{ aniworld_download_root }}/anime"
+  ANIWORLD_UI_LANGUAGE: de
+  ANIWORLD_LANGUAGE: German Dub
+  ANIWORLD_NAMING_TEMPLATE: "{title} ({year}) [imdbid-{imdbid}]/Season {season}/{title} S{season}E{episode}.mkv"
+  ANIWORLD_MOVIE_FOLDER: "1"
+  ANIWORLD_MANGAFIRE_FORMAT: cbz
+  ANIWORLD_ENABLE_HTV: "0"
+  ANIWORLD_ENABLE_HENTAITV: "0"
+  ANIWORLD_ENABLE_HENTAIHAVEN: "0"
+  ANIWORLD_ENABLE_AUTOSYNC: "0"
+# Per-host additions or overrides of aniworld_settings (hosts file)
+aniworld_settings_host: {}
+
+# The app's own login (no proxy in front of it): an admin created from the environment on first start
+aniworld_web_admin_user: admin
+# Seed a fresh install with this aniworld.db (path on the controller); never overwrites an existing database
+aniworld_import_db: ""
+
+aniworld_memory_high: 1536M
+aniworld_memory_max: 2G
+aniworld_cpu_quota: 100%
+aniworld_post_hook: true

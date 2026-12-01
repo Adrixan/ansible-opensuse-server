@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Install or update AniWorld-Downloader (role aniworld; also the topgrade-nightly post hook 70-aniworld).
+# Target: the newest PyPI release of `aniworld` past the cooldown. Each build is a fresh uv venv
+# VENVS/<version>-<stamp> with wheels only (no install-time code runs) and every dependency limited to releases
+# older than the cooldown, audited by osv-scanner (CONF/osv-scanner.toml may ignore accepted findings), then
+# patchright's Chromium is fetched as the service user into <venv>/browsers (root-owned afterwards; the unit
+# sets PLAYWRIGHT_BROWSERS_PATH=CURRENT/browsers, so a rollback keeps venv and browser in step). The link
+# CURRENT moves to the new venv,
+# the unit restarts and must answer on 127.0.0.1; otherwise the link goes back and the old venv runs again.
+# A venv whose interpreter broke (Python package update) is rebuilt at the same version.
+# Last line: UP_TO_DATE, CHANGED, INSTALLED or FAILED with a reason (the nightly report reads it).
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+readonly ROOT=${ANIWORLD_ROOT:-/opt/aniworld}
+readonly VENVS=$ROOT/venvs CURRENT=$ROOT/current
+readonly CONF=${ANIWORLD_CONF:-/etc/aniworld}
+readonly HELPER=/usr/local/libexec/release-past-cooldown
+readonly COOLDOWN_HOURS=${ANIWORLD_COOLDOWN_HOURS:-24}
+readonly PYTHON=${ANIWORLD_PYTHON:-/usr/bin/python3}
+readonly SVC_USER=${ANIWORLD_USER:-aniworld}
+readonly PORT=${ANIWORLD_PORT:-18080}
+readonly UNIT=aniworld.service KEEP=2
+
+fail() { echo "FAILED: $*"; exit 1; }
+
+version_of() { # venv dir -> installed aniworld version, empty when the venv is broken
+  "$1/bin/python" -I -c 'import importlib.metadata as m; print(m.version("aniworld"))' 2>/dev/null
+}
+
+browser_ok() { # venv dir -> patchright's Chromium for that venv is present
+  PLAYWRIGHT_BROWSERS_PATH=$1/browsers "$1/bin/python" -I -c '
+import pathlib, sys
+from patchright.sync_api import sync_playwright
+with sync_playwright() as p:
+    sys.exit(0 if pathlib.Path(p.chromium.executable_path).is_file() else 1)' >/dev/null 2>&1
+}
+
+healthy() { # the web UI answers (200, or 302 to its login page) within about 90 s
+  local code
+  for _ in $(seq 1 45); do
+    systemctl is-failed --quiet "$UNIT" && return 1
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/" || true)
+    [[ $code == 200 || $code == 302 ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
+restart_if_enabled() { # only a unit that should run is (re)started; a fresh install starts from the role
+  systemctl is-enabled --quiet "$UNIT" 2>/dev/null || return 0
+  systemctl restart "$UNIT" && healthy
+}
+
+prune() { # keep the active venv and the newest KEEP-1 others
+  local keep_dir; keep_dir=$(readlink -f "$CURRENT")
+  find "$VENVS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- |
+    grep -vxF "$keep_dir" | tail -n +"$KEEP" | while read -r dir; do rm -rf -- "$dir"; done
+}
+
+target=$(python3 -I "$HELPER" pypi aniworld "$COOLDOWN_HOURS") || fail "no aniworld release past the ${COOLDOWN_HOURS} h cooldown found (PyPI unreachable?)"
+have="" had_current=false
+[[ -L $CURRENT ]] && { had_current=true; have=$(version_of "$CURRENT"); }
+if [[ -n $have && $(printf '%s\n%s\n' "$target" "$have" | sort -V | tail -n 1) == "$have" ]] && browser_ok "$CURRENT"; then
+  echo "UP_TO_DATE: aniworld $have"; exit 0
+fi
+
+install -d -m 0755 "$VENVS"
+new=$VENVS/$target-$(date +%Y%m%d%H%M%S)
+cutoff=$(date -u -d "$COOLDOWN_HOURS hours ago" +%Y-%m-%dT%H:%M:%SZ)
+export UV_CACHE_DIR=/var/cache/aniworld-uv UV_PYTHON_DOWNLOADS=never UV_NO_CONFIG=1
+uv venv -q --python "$PYTHON" "$new" >/dev/null 2>&1 || fail "uv venv with $PYTHON"
+if ! out=$(uv pip install -q --python "$new/bin/python" --only-binary :all: --exclude-newer "$cutoff" "aniworld>=$target" 2>&1); then
+  rm -rf -- "$new"; fail "uv pip install aniworld>=$target: $(tail -n 1 <<<"$out")"
+fi
+built=$(version_of "$new")
+[[ $built == "$target" ]] || { rm -rf -- "$new"; fail "built aniworld '$built', expected $target"; }
+
+# Audit the resolved set before it runs (exit 1: findings; config holds accepted exceptions)
+scan=$(mktemp -d)
+uv pip freeze -q --python "$new/bin/python" >"$scan/requirements.txt"
+osv_args=(scan source --lockfile "$scan/requirements.txt")
+[[ -f $CONF/osv-scanner.toml ]] && osv_args+=(--config "$CONF/osv-scanner.toml")
+osv_out=$(osv-scanner "${osv_args[@]}" 2>&1); osv_rc=$?
+rm -rf -- "$scan"
+if ((osv_rc != 0)); then
+  rm -rf -- "$new"
+  fail "osv-scanner exit $osv_rc for aniworld $target: $(grep -m 3 -oE '(GHSA|PYSEC|CVE)-[0-9A-Za-z-]+' <<<"$osv_out" | sort -u | tr '\n' ' ')"
+fi
+
+# patchright's Chromium, fetched by the service user (no root for the vendor driver), then root-owned
+install -d -o "$SVC_USER" -m 0755 "$new/browsers"
+if ! out=$(runuser -u "$SVC_USER" -- env HOME="$new/browsers" PLAYWRIGHT_BROWSERS_PATH="$new/browsers" \
+    "$new/bin/python" -I -m patchright install chromium 2>&1); then
+  rm -rf -- "$new"; fail "patchright install chromium: $(tail -n 1 <<<"$out")"
+fi
+rm -rf -- "$new/browsers/.cache" "$new/browsers/.links"
+chown -R root:root "$new/browsers"; chmod -R go-w,a+rX "$new/browsers"
+browser_ok "$new" || { rm -rf -- "$new"; fail "patchright Chromium missing after install"; }
+
+old=$(readlink -f "$CURRENT" 2>/dev/null || true)
+ln -sfn "$new" "$CURRENT.tmp" && mv -T "$CURRENT.tmp" "$CURRENT"
+if ! restart_if_enabled; then
+  if [[ -n $old && -d $old ]]; then
+    ln -sfn "$old" "$CURRENT.tmp" && mv -T "$CURRENT.tmp" "$CURRENT"
+    systemctl restart "$UNIT"
+    fail "aniworld $target did not answer on 127.0.0.1:$PORT, rolled back to ${have:-the previous venv}"
+  fi
+  fail "aniworld $target did not answer on 127.0.0.1:$PORT"
+fi
+prune
+if ! $had_current; then echo "INSTALLED: aniworld $target"
+elif [[ $have == "$target" || -z $have ]]; then echo "CHANGED: aniworld $target rebuilt"
+else echo "CHANGED: aniworld $have -> $target"; fi

@@ -1,0 +1,8 @@
+---
+- name: Restart aniworld
+  ansible.builtin.systemd_service:
+    name: aniworld.service
+    state: restarted
+    daemon_reload: true
+  # In check mode the unit file is not written yet
+  ignore_errors: "{{ ansible_check_mode }}"

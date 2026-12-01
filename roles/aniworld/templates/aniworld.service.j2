@@ -1,0 +1,72 @@
+# {{ ansible_managed }}
+# AniWorld-Downloader web UI on 127.0.0.1:{{ aniworld_port }} only (no --web-expose); reach it with an SSH
+# forward. The app's own login guards it (admin from {{ aniworld_conf_dir }}/secrets.env).
+[Unit]
+Description=AniWorld-Downloader web UI (127.0.0.1:{{ aniworld_port }})
+Documentation=https://github.com/phoenixthrush/AniWorld-Downloader
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ aniworld_user }}
+Group={{ aniworld_group }}
+SupplementaryGroups={{ aniworld_media_group }}
+UMask=0002
+Environment=HOME={{ aniworld_state_dir }}
+Environment=PLAYWRIGHT_BROWSERS_PATH={{ aniworld_root }}/current/browsers
+Environment=ANIWORLD_NO_AUTO_INSTALL=1
+Environment=ANIWORLD_WEB_AUTH=1
+Environment=TZ={{ aniworld_timezone | default('Europe/Vienna') }}
+EnvironmentFile={{ aniworld_conf_dir }}/aniworld.env
+EnvironmentFile={{ aniworld_conf_dir }}/secrets.env
+ExecStart={{ aniworld_root }}/current/bin/aniworld --web-ui --no-browser --web-port {{ aniworld_port }}
+Restart=on-failure
+RestartSec=30
+WorkingDirectory={{ aniworld_state_dir }}
+StateDirectory={{ aniworld_state_dir | basename }}
+StateDirectoryMode=0700
+
+# Sandbox: read-only system, writes only to the state and download dirs
+ProtectSystem=strict
+# /home is an empty tmpfs (listed paths are mounted into it); with a login account as the service user its
+# keys, D-Bus and systemd user sockets and other processes stay out of reach
+ProtectHome=tmpfs
+InaccessiblePaths=-/run/user
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ReadWritePaths={{ aniworld_download_root }}
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+# Chromium needs more than @system-service; deny the groups it never uses
+SystemCallFilter=~@debug @mount @swap @reboot @raw-io @module @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+
+# Resources: Chromium for captchas needs headroom; no swap and no core dumps (crash loops on htpc, 2026-11-15)
+MemoryHigh={{ aniworld_memory_high }}
+MemoryMax={{ aniworld_memory_max }}
+MemorySwapMax=0
+CPUQuota={{ aniworld_cpu_quota }}
+CPUWeight=50
+Nice=10
+IOSchedulingClass=idle
+TasksMax=512
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

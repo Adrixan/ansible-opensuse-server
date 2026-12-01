@@ -261,3 +261,15 @@
         name: file_accountant
       when: enable_file_accountant | default(false) | bool
       tags: [file_accountant]
+
+    - name: Include aniworld role
+      ansible.builtin.include_role:
+        name: aniworld
+      when: enable_aniworld | default(false) | bool
+      tags: [aniworld]
+
+    - name: Include slskd role
+      ansible.builtin.include_role:
+        name: slskd
+      when: enable_slskd | default(false) | bool
+      tags: [slskd]

@@ -1,0 +1,253 @@
+---
+# slskd as a native, hardened systemd service (see defaults/main.yml). Check mode reports the package, file
+# and unit changes; the download and start test (slskd-update) run only live.
+# Rollback: systemctl disable --now slskd; rm -rf /opt/slskd /etc/slskd /etc/systemd/system/slskd.service
+# /etc/topgrade/post.d/71-slskd; firewall-cmd --permanent --remove-port=<listen port>/tcp && firewall-cmd
+# --reload where it was opened; the state dir /var/lib/slskd and the data dir stay until removed by hand.
+
+- name: Install the slskd helper packages
+  community.general.zypper:
+    name: "{{ slskd_packages }}"
+    state: present
+
+- name: Create the shared media group
+  ansible.builtin.group:
+    name: "{{ slskd_media_group }}"
+    system: true
+
+- name: Create the slskd group
+  ansible.builtin.group:
+    name: "{{ slskd_group }}"
+    system: true
+  when: slskd_system_user | bool
+
+- name: Create the slskd service user
+  ansible.builtin.user:
+    name: "{{ slskd_user }}"
+    group: "{{ slskd_group }}"
+    groups: ["{{ slskd_media_group }}"]
+    append: true
+    system: true
+    home: "{{ slskd_state_dir }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+    comment: slskd Soulseek client
+  when: slskd_system_user | bool
+
+
+- name: Add the media group to the listed users
+  ansible.builtin.user:
+    name: "{{ item }}"
+    groups: ["{{ slskd_media_group }}"]
+    append: true
+  loop: "{{ slskd_media_members }}"
+  # In check mode the group may not exist yet
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Create the program directory and the media parent directory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - "{{ slskd_root }}"
+    - "{{ slskd_data_root | dirname }}"
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: "{{ slskd_conf_dir }}"
+    state: directory
+    owner: root
+    group: "{{ slskd_group }}"
+    mode: '0750'
+
+- name: Create the state directory
+  ansible.builtin.file:
+    path: "{{ slskd_state_dir }}"
+    state: directory
+    owner: "{{ slskd_user }}"
+    group: "{{ slskd_group }}"
+    mode: '0700'
+
+- name: Hand the state directory to the service account (files of an earlier account)
+  ansible.builtin.file:
+    path: "{{ slskd_state_dir }}"
+    state: directory
+    owner: "{{ slskd_user }}"
+    group: "{{ slskd_group }}"
+    recurse: true
+  when: not ansible_check_mode
+
+- name: Create the Soulseek data folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ slskd_user }}"
+    group: "{{ slskd_media_group }}"
+    mode: '2775'
+  loop:
+    - "{{ slskd_data_root }}"
+    - "{{ slskd_data_root }}/downloads"
+    - "{{ slskd_data_root }}/incomplete"
+
+- name: Create missing shared folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ slskd_user }}"
+    group: "{{ slskd_group }}"
+  loop: "{{ slskd_shares }}"
+
+- name: Install the release cooldown helper (shared with topgrade_nightly)
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown"
+    dest: /usr/local/libexec/release-past-cooldown
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install slskd-update
+  ansible.builtin.copy:
+    src: slskd-update
+    dest: /usr/local/sbin/slskd-update
+    owner: root
+    group: root
+    mode: '0755'
+
+# Generated once on the host, never in a repo: web login, primary API key, JWT signing key
+- name: Generate the web UI credentials and keys
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      umask 077
+      touch secrets.env
+      added=""
+      gen() { openssl rand -base64 "$1" | tr -d '/+=\n' | cut -c1-"$2"; }
+      add() { grep -q "^$1=" secrets.env || { printf '%s=%s\n' "$1" "$2" >> secrets.env; added="$added $1"; }; }
+      add SLSKD_USERNAME "$ADMIN"
+      add SLSKD_PASSWORD "$(gen 33 32)"
+      add SLSKD_API_KEY "$(gen 66 48)"
+      add SLSKD_JWT_KEY "$(gen 66 64)"
+      echo "added:${added}"
+    chdir: "{{ slskd_conf_dir }}"
+    executable: /bin/bash
+  environment:
+    ADMIN: "{{ slskd_web_admin_user }}"
+  register: slskd_secrets_gen
+  changed_when: slskd_secrets_gen.stdout != 'added:'
+  notify: Restart slskd
+  when: not ansible_check_mode
+
+- name: Store the Soulseek account
+  ansible.builtin.lineinfile:
+    path: "{{ slskd_conf_dir }}/secrets.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    owner: root
+    group: root
+    mode: '0600'
+  loop:
+    - { key: SLSKD_SLSK_USERNAME, value: "{{ slskd_slsk_username }}" }
+    - { key: SLSKD_SLSK_PASSWORD, value: "{{ slskd_slsk_password }}" }
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+  notify: Restart slskd
+  when: slskd_slsk_username | length > 0 and slskd_slsk_password | length > 0 and not ansible_check_mode
+
+- name: Keep the credentials root-only
+  ansible.builtin.file:
+    path: "{{ slskd_conf_dir }}/secrets.env"
+    owner: root
+    group: root
+    mode: '0600'
+  when: not ansible_check_mode
+
+- name: Check for a stored Soulseek account
+  ansible.builtin.command:
+    argv: [grep, -sqE, '^SLSKD_SLSK_USERNAME=.+', "{{ slskd_conf_dir }}/secrets.env"]
+  register: slskd_account_check
+  changed_when: false
+  # 1: no account line, 2: no file yet (first run in check mode)
+  failed_when: false
+  check_mode: false
+
+- name: Write the slskd configuration
+  ansible.builtin.template:
+    src: slskd.yml.j2
+    dest: "{{ slskd_conf_dir }}/slskd.yml"
+    owner: root
+    group: "{{ slskd_group }}"
+    mode: '0640'
+  vars:
+    slskd_account_present: "{{ slskd_account_check.rc == 0 }}"
+  notify: Restart slskd
+
+- name: Install or update slskd (newest release past the cooldown)
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/slskd-update]
+  environment:
+    SLSKD_ROOT: "{{ slskd_root }}"
+    SLSKD_USER: "{{ slskd_user }}"
+    SLSKD_WEB_PORT: "{{ slskd_web_port | string }}"
+    SLSKD_COOLDOWN_HOURS: "{{ slskd_cooldown_hours | string }}"
+  register: slskd_update
+  changed_when: (slskd_update.stdout_lines | last | default('')) is match('(CHANGED|INSTALLED):')
+  when: not ansible_check_mode
+
+- name: Report the slskd update
+  ansible.builtin.debug:
+    msg: "{{ slskd_update.stdout_lines | last | default('') }}"
+  when: not ansible_check_mode
+
+- name: Install the slskd unit
+  ansible.builtin.template:
+    src: slskd.service.j2
+    dest: /etc/systemd/system/slskd.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart slskd
+
+- name: Enable and start slskd
+  ansible.builtin.systemd_service:
+    name: slskd.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  # In check mode the unit file is not written yet
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Open or close the Soulseek listen port in firewalld
+  ansible.posix.firewalld:
+    port: "{{ slskd_listen_port }}/tcp"
+    zone: "{{ slskd_firewalld_zone }}"
+    permanent: true
+    immediate: true
+    state: "{{ 'enabled' if slskd_firewalld_open | bool else 'disabled' }}"
+
+- name: Install the nightly update hook
+  ansible.builtin.copy:
+    dest: /etc/topgrade/post.d/71-slskd
+    owner: root
+    group: root
+    mode: '0755'
+    content: |
+      #!/bin/sh
+      # Managed by Ansible (role slskd), changes are overwritten
+      # topgrade-nightly post hook (role slskd): update slskd past the cooldown.
+      export SLSKD_ROOT={{ slskd_root }} SLSKD_USER={{ slskd_user }} SLSKD_WEB_PORT={{ slskd_web_port }}
+      export SLSKD_COOLDOWN_HOURS={{ slskd_cooldown_hours }}
+      exec /usr/local/sbin/slskd-update
+  when: slskd_post_hook | bool
+
+- name: Apply the unit change before an old service account goes
+  ansible.builtin.meta: flush_handlers
+
+- name: Remove the dedicated slskd user when the service runs as another account
+  ansible.builtin.user:
+    name: slskd
+    state: absent
+  when: not slskd_system_user | bool and slskd_user != 'slskd'

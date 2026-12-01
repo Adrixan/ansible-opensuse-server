@@ -48,6 +48,8 @@ enable_pocket_newspaper: false
 enable_offline_vault: false
 enable_raid_alerts: false
 enable_file_accountant: false     # fa-rs alone, for machines without ai_workstation (which includes it)
+enable_aniworld: false            # AniWorld-Downloader, native service on 127.0.0.1 (m11x)
+enable_slskd: false               # slskd Soulseek client, native service (m11x)
 
 # Docker group members (docker role); grants root-equivalent access
 docker_users:

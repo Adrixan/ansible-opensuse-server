@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Install or update slskd (role slskd; also the topgrade-nightly post hook 71-slskd). Target: the newest stable
+# GitHub release of slskd/slskd past the cooldown. The linux-x64 zip is checked against the sha256 digest of the
+# release metadata, unpacked into RELEASES/<version>, and must print its version when started as the service user
+# (a build for a newer .NET that refuses this CPU fails here and changes nothing). The link CURRENT moves, the
+# unit restarts and /health must answer "Healthy"; otherwise the link goes back to the previous release.
+# Last line: UP_TO_DATE, CHANGED, INSTALLED or FAILED with a reason (the nightly report reads it).
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+readonly ROOT=${SLSKD_ROOT:-/opt/slskd}
+readonly RELEASES=$ROOT/releases CURRENT=$ROOT/current
+readonly HELPER=/usr/local/libexec/release-past-cooldown
+readonly COOLDOWN_HOURS=${SLSKD_COOLDOWN_HOURS:-24}
+readonly SVC_USER=${SLSKD_USER:-slskd}
+readonly PORT=${SLSKD_WEB_PORT:-5030}
+readonly UNIT=slskd.service KEEP=2
+
+fail() { echo "FAILED: $*"; exit 1; }
+
+healthy() { # /health answers "Healthy" within about 90 s
+  for _ in $(seq 1 45); do
+    systemctl is-failed --quiet "$UNIT" && return 1
+    [[ $(curl -s --max-time 5 "http://127.0.0.1:$PORT/health" || true) == Healthy ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
+restart_if_enabled() { # a fresh install is started by the role once config and secrets exist
+  systemctl is-enabled --quiet "$UNIT" 2>/dev/null || return 0
+  systemctl restart "$UNIT" && healthy
+}
+
+prune() { # keep the active release and the newest KEEP-1 others
+  local keep_dir; keep_dir=$(readlink -f "$CURRENT")
+  find "$RELEASES" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- |
+    grep -vxF "$keep_dir" | tail -n +"$KEEP" | while read -r dir; do rm -rf -- "$dir"; done
+}
+
+tag=$(python3 -I "$HELPER" github slskd/slskd "$COOLDOWN_HOURS") || fail "no slskd release past the ${COOLDOWN_HOURS} h cooldown found (GitHub unreachable?)"
+target=${tag#v}
+have="" had_current=false
+if [[ -L $CURRENT ]]; then had_current=true; have=$(basename "$(readlink -f "$CURRENT")"); fi
+if [[ -x $CURRENT/slskd && -n $have && $(printf '%s\n%s\n' "$target" "$have" | sort -V | tail -n 1) == "$have" ]]; then
+  echo "UP_TO_DATE: slskd $have"; exit 0
+fi
+
+# Asset URL and digest of this tag from the release metadata (no pinned checksum in the repo)
+meta=$(TAG=$tag python3 -I -c '
+import json, os, re, sys, urllib.request
+tag = os.environ["TAG"]
+req = urllib.request.Request(f"https://api.github.com/repos/slskd/slskd/releases/tags/{tag}",
+                             headers={"User-Agent": "slskd-update", "Accept": "application/vnd.github+json"})
+with urllib.request.urlopen(req, timeout=30) as r:
+    rel = json.load(r)
+want = re.compile(r"^slskd-[0-9.]+-linux-x64\.zip$")
+assets = [a for a in rel["assets"] if want.match(a["name"])]
+if len(assets) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", assets[0].get("digest") or ""):
+    sys.exit(1)
+print(assets[0]["browser_download_url"], assets[0]["digest"].removeprefix("sha256:"))') ||
+  fail "slskd $tag: no single linux-x64 zip with a sha256 digest in the release"
+read -r url sha <<<"$meta"
+
+work=$(mktemp -d /var/tmp/slskd-update.XXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+chmod 0711 "$work"   # the service user enters work/home for the start test; the zip stays root-only
+curl -fsSL --retry 3 --max-time 600 -o "$work/slskd.zip" "$url" || fail "download of $url"
+echo "$sha  $work/slskd.zip" | sha256sum -c --quiet - >/dev/null 2>&1 || fail "sha256 mismatch for $url"
+
+install -d -m 0755 "$RELEASES"
+new=$RELEASES/$target
+stage=$RELEASES/.$target.new
+rm -rf -- "$stage"
+unzip -q "$work/slskd.zip" -d "$stage" || { rm -rf -- "$stage"; fail "unzip of the slskd $target zip"; }
+chown -R root:root "$stage"; chmod -R go-w,a+rX "$stage"; chmod 0755 "$stage/slskd"
+
+# Start test as the service user: the self-contained .NET runtime must run on this CPU
+install -d -o "$SVC_USER" -m 0700 "$work/home"
+if ! out=$(cd "$stage" && runuser -u "$SVC_USER" -- env HOME="$work/home" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$work/home" \
+    timeout 120 ./slskd --version 2>&1) || ! grep -qF "$target" <<<"$out"; then
+  rm -rf -- "$stage"; fail "slskd $target does not start here: $(tail -n 1 <<<"$out")"
+fi
+
+rm -rf -- "$new"; mv -T "$stage" "$new"
+old=$(readlink -f "$CURRENT" 2>/dev/null || true)
+ln -sfn "$new" "$CURRENT.tmp" && mv -T "$CURRENT.tmp" "$CURRENT"
+if ! restart_if_enabled; then
+  if [[ -n $old && -d $old && $old != "$new" ]]; then
+    ln -sfn "$old" "$CURRENT.tmp" && mv -T "$CURRENT.tmp" "$CURRENT"
+    systemctl restart "$UNIT"
+    fail "slskd $target not healthy on 127.0.0.1:$PORT, rolled back to $have"
+  fi
+  fail "slskd $target not healthy on 127.0.0.1:$PORT"
+fi
+prune
+if ! $had_current; then echo "INSTALLED: slskd $target"
+elif [[ $have == "$target" ]]; then echo "CHANGED: slskd $target reinstalled"
+else echo "CHANGED: slskd $have -> $target"; fi
