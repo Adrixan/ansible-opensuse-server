@@ -5,18 +5,25 @@
 # Optional per host (nightly.conf): wait for other nightly jobs, snapshot /etc and the package list,
 # hooks in /etc/topgrade/pre.d and post.d around the update, an Ansible run of chosen roles as the
 # desktop user, firmware updates through fwupd (firmware-update), and reboot gates (a stick that must be present, a pre-reboot check,
-# no agent session in a turn, notes for restored sessions).
+# no agent session in a turn, notes for restored sessions). A step that fails on the network (the topgrade
+# run or a post hook) is tried again in a final pass, RETRY_WAIT_MIN apart, up to three attempts: recovered
+# means a warning line, a failure that persists fails the run (Peter, 2026-12-01).
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
-readonly CONF=/etc/topgrade/nightly.conf
-readonly TOML=/etc/topgrade/nightly.toml
-readonly STATE=/var/lib/topgrade-nightly
+# Tests only (tests/test_topgrade_nightly.sh): every path below lives under this root and topgrade is $T/bin/topgrade.
+# systemd and sudo never pass it, so the nightly service and update-system always use the real paths.
+readonly T=${TOPGRADE_NIGHTLY_TEST_ROOT:-}
+TOPGRADE_BIN=${T:+$T/bin/topgrade}
+readonly TOPGRADE_BIN=${TOPGRADE_BIN:-/usr/bin/topgrade}  # the package, never a stray copy in /usr/local
+readonly CONF=$T/etc/topgrade/nightly.conf
+readonly TOML=$T/etc/topgrade/nightly.toml
+readonly STATE=$T/var/lib/topgrade-nightly
 readonly REBOOT_ONCE=$STATE/reboot-once   # touch it to force one reboot (gates still apply)
 readonly REBOOT_FLAG=$STATE/rebooted      # summary of the run that rebooted, for the post-boot report
-readonly STATUS=/var/lib/topgrade-status  # "<epoch> <ok|failed> <reboot-pending yes|no>", world-readable for the shell reminder
-readonly HOOKS=/etc/topgrade              # pre.d/ and post.d/: executables other roles drop in (e.g. virtualbox)
+readonly STATUS=$T/var/lib/topgrade-status  # "<epoch> <ok|failed> <reboot-pending yes|no>", world-readable for the shell reminder
+readonly HOOKS=$T/etc/topgrade            # pre.d/ and post.d/: executables other roles drop in (e.g. virtualbox)
 
 HC_URL=""                 # Healthchecks ping URL; empty disables pings
 REBOOT=false              # reboot when zypper reports it is needed and the run succeeded
@@ -39,6 +46,8 @@ RC_USER=""                # user whose rc roles gate the reboot (rc quiet) and g
 RC_QUIET_WAIT_MIN=60      # longest wait for agent sessions to finish their turn
 POST_BOOT_CHECK=""        # command run after an unattended reboot; its output goes into the report
 POST_BOOT_URLS=""         # local URLs that must answer 2xx after an unattended reboot (tried for 5 min)
+RETRY_WAIT_MIN=5          # final retry pass: minutes between the attempts of a step that failed on the network
+RETRY_ATTEMPTS=3          # attempts in all, the first one included
 # shellcheck source=/dev/null
 [[ -r $CONF ]] && . "$CONF"
 
@@ -52,8 +61,14 @@ ping_hc() { # ping_hc [start|fail|""] [body]
   [[ -n $HC_URL ]] || return 0
   curl -fsS -m 15 --retry 3 -o /dev/null --data-binary "${2:-}" "${HC_URL}${1:+/$1}" || log "healthcheck ping failed"
 }
+# Network trouble as zypper, curl, uv, npm and Go report it. Steps that fail with it get the final retry pass.
+NET_RE='timed out|timeout|Failed to fetch|error sending request|[Cc]onnection (reset|refused|closed)|[Cc]ould not resolve|dns error|failed to lookup address|[Nn]ame resolution|[Nn]etwork is unreachable|[Tt][Ll][Ss] handshake|status code:? 5[0-9][0-9]|server error \(5[0-9][0-9]|Service Unavailable|Bad Gateway|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|Download \(curl\) error'
+is_network_failure() { grep -qE "$NET_RE" <<<"$1"; }
+RETRY_HOOKS=()   # post hooks that failed on the network: the final retry pass runs them again
+declare -A HOOK_LAST=()  # their last output
 # Runs the executables in $HOOKS/<phase>.d in name order; their last output line becomes a note.
-# False when one of them failed (the others still run).
+# False when one of them failed for another reason (the others still run). A post hook that failed on the
+# network is only noted here and goes to RETRY_HOOKS.
 run_hooks() { # run_hooks <pre|post>
   local hook hook_out ok=0
   for hook in "$HOOKS/$1.d"/*; do
@@ -62,8 +77,13 @@ run_hooks() { # run_hooks <pre|post>
       note "$1 hook ${hook##*/}: $(tail -n 1 <<<"$hook_out" | cut -c1-300)"
     else
       printf '%s\n' "$hook_out" | tail -n 20
-      note "$1 hook ${hook##*/}: failed ($(tail -n 1 <<<"$hook_out" | cut -c1-300))"
-      ok=1
+      if [[ $1 == post ]] && is_network_failure "$hook_out"; then
+        note "$1 hook ${hook##*/}: network failure, retried later ($(tail -n 1 <<<"$hook_out" | cut -c1-300))"
+        RETRY_HOOKS+=("$hook"); HOOK_LAST[$hook]=$hook_out
+      else
+        note "$1 hook ${hook##*/}: failed ($(tail -n 1 <<<"$hook_out" | cut -c1-300))"
+        ok=1
+      fi
     fi
   done
   return "$ok"
@@ -170,7 +190,9 @@ if ((free_mb < MIN_FREE_MB)); then
   exit 1
 fi
 
-wait_for_units "start" || { write_status failed no; ping_hc fail "$(printf '%s\n' "${NOTES[@]}")"; exit 1; }
+# Long backup nights (daily-cloud-sync ran 59 to 211 min in 2026-11) must not cost the update: after the wait the run
+# goes ahead; the reboot still waits for these units (reboot_blocker).
+wait_for_units "start" || note "start: updating anyway after the wait; a reboot still waits for them"
 
 # No filesystem snapshots on ext4: keep /etc and the package lists of the last seven nights instead.
 if [[ -n $SNAPSHOT_DIR ]]; then
@@ -197,8 +219,15 @@ fi
 
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
-TERM=dumb /usr/bin/topgrade --config "$TOML" </dev/null 2>&1 | tee "$out"   # the package, never a stray copy in /usr/local
-rc=${PIPESTATUS[0]}
+run_topgrade() { TERM=dumb "$TOPGRADE_BIN" --config "$TOML" </dev/null 2>&1 | tee "$out"; return "${PIPESTATUS[0]}"; }  # the package, never a stray copy in /usr/local
+run_topgrade
+rc=$?
+retry_topgrade=no
+if ((rc != 0)) && is_network_failure "$(grep -iE 'error|fail' "$out" | tail -n 40)"; then
+  note "topgrade: network failure (exit $rc), retried later"
+  retry_topgrade=yes
+  rc=0
+fi
 
 # A grub2 update rewrites the stock core; luks_usb_key's path unit puts the USB key core back.
 # Make sure that finished (and succeeded) before anything reboots.
@@ -242,10 +271,42 @@ if [[ -n $ANSIBLE_USER && -n $ANSIBLE_REPO && -n $ANSIBLE_ROLES ]]; then
   fi
 fi
 
+# Final retry pass (Peter, 2026-12-01): steps that failed on the network run again RETRY_WAIT_MIN apart, up to
+# RETRY_ATTEMPTS in all. Recovered: a warning note, the run stays green; still failing: the run fails.
+attempt=1
+while [[ $retry_topgrade == yes || ${#RETRY_HOOKS[@]} -gt 0 ]] && ((attempt < RETRY_ATTEMPTS)); do
+  attempt=$((attempt + 1))
+  sleep $((RETRY_WAIT_MIN * 60))
+  if [[ $retry_topgrade == yes ]]; then
+    if run_topgrade; then
+      note "topgrade: recovered on attempt $attempt (warning: an earlier attempt failed on the network)"; retry_topgrade=no
+    elif ! is_network_failure "$(grep -iE 'error|fail' "$out" | tail -n 40)"; then
+      note "topgrade: failed on attempt $attempt (not a network error)"; retry_topgrade=no; rc=1
+    fi
+  fi
+  pending=()
+  for hook in "${RETRY_HOOKS[@]}"; do
+    if hook_out=$("$hook" </dev/null 2>&1); then
+      note "post hook ${hook##*/}: recovered on attempt $attempt (warning: an earlier attempt failed on the network): $(tail -n 1 <<<"$hook_out" | cut -c1-300)"
+    elif is_network_failure "$hook_out"; then
+      pending+=("$hook"); HOOK_LAST[$hook]=$hook_out
+    else
+      printf '%s\n' "$hook_out" | tail -n 20
+      note "post hook ${hook##*/}: failed on attempt $attempt ($(tail -n 1 <<<"$hook_out" | cut -c1-300))"; rc=1
+    fi
+  done
+  RETRY_HOOKS=("${pending[@]}")
+done
+if [[ $retry_topgrade == yes ]]; then note "topgrade: failed after $RETRY_ATTEMPTS attempts (network)"; rc=1; fi
+for hook in "${RETRY_HOOKS[@]}"; do
+  printf '%s\n' "${HOOK_LAST[$hook]}" | tail -n 20
+  note "post hook ${hook##*/}: failed after $RETRY_ATTEMPTS attempts (network: $(tail -n 1 <<<"${HOOK_LAST[$hook]}" | cut -c1-300))"; rc=1
+done
+
 # Firmware after everything else, so a failure here never stops the package update. An update that completes
 # at the next boot (UEFI capsule) leaves the reboot mark: it waits for the same reboot gates as a kernel.
 # update-system sets TOPGRADE_NIGHTLY_WATCHED: a person runs it, so the first flash of a machine may happen there.
-readonly FW_REBOOT_MARK=/run/firmware-update/reboot-needed
+readonly FW_REBOOT_MARK=$T/run/firmware-update/reboot-needed
 if [[ $FIRMWARE != off && -x /usr/local/sbin/firmware-update ]]; then
   fw_args=(--mode "$FIRMWARE" --hold "$FIRMWARE_HOLD")
   [[ ${TOPGRADE_NIGHTLY_WATCHED:-} == 1 ]] && fw_args+=(--watched)

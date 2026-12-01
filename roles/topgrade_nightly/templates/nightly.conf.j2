@@ -20,3 +20,5 @@ RC_USER={{ topgrade_nightly_rc_user | quote }}
 RC_QUIET_WAIT_MIN={{ topgrade_nightly_rc_quiet_wait_min | int }}
 POST_BOOT_CHECK={{ topgrade_nightly_post_boot_check | quote }}
 POST_BOOT_URLS={{ topgrade_nightly_post_boot_urls | join(' ') | quote }}
+RETRY_WAIT_MIN={{ topgrade_nightly_retry_wait_min | int }}
+RETRY_ATTEMPTS={{ topgrade_nightly_retry_attempts | int }}
