@@ -1,6 +1,6 @@
 # {{ ansible_managed }}
 # AniWorld-Downloader web UI on 127.0.0.1:{{ aniworld_port }} only (no --web-expose); reach it with an SSH
-# forward. The app's own login guards it (admin from {{ aniworld_conf_dir }}/secrets.env).
+# forward or a tunnel. {% if aniworld_web_auth %}The app's own login guards it (admin from {{ aniworld_conf_dir }}/secrets.env).{% else %}No app login: whatever reaches the port must authenticate first (Cloudflare Access).{% endif %}
 [Unit]
 Description=AniWorld-Downloader web UI (127.0.0.1:{{ aniworld_port }})
 Documentation=https://github.com/phoenixthrush/AniWorld-Downloader
@@ -16,7 +16,7 @@ UMask=0002
 Environment=HOME={{ aniworld_state_dir }}
 Environment=PLAYWRIGHT_BROWSERS_PATH={{ aniworld_root }}/current/browsers
 Environment=ANIWORLD_NO_AUTO_INSTALL=1
-Environment=ANIWORLD_WEB_AUTH=1
+Environment=ANIWORLD_WEB_AUTH={{ 1 if aniworld_web_auth | bool else 0 }}
 Environment=TZ={{ aniworld_timezone | default('Europe/Vienna') }}
 EnvironmentFile={{ aniworld_conf_dir }}/aniworld.env
 EnvironmentFile={{ aniworld_conf_dir }}/secrets.env
@@ -38,7 +38,11 @@ PrivateIPC=yes
 PrivateTmp=true
 PrivateDevices=true
 NoNewPrivileges=true
+{% if aniworld_download_root is match('/home/') %}
+BindPaths={{ aniworld_download_root }}
+{% else %}
 ReadWritePaths={{ aniworld_download_root }}
+{% endif %}
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true

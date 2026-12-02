@@ -51,9 +51,7 @@
     owner: root
     group: root
     mode: '0755'
-  loop:
-    - "{{ slskd_root }}"
-    - "{{ slskd_data_root | dirname }}"
+  loop: "{{ [slskd_root] + ([] if slskd_data_root is match('/home/') else [slskd_data_root | dirname]) }}"
 
 - name: Create the configuration directory
   ansible.builtin.file:
