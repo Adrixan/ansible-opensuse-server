@@ -1,0 +1,14 @@
+[Desktop Entry]
+# {{ ansible_managed }} (role tasks_org)
+Type=Application
+Version=1.5
+Name=Tasks.org
+GenericName=Task Manager
+Comment=Open-source to-do lists and reminders (AppImage, updated nightly past the cooldown)
+Exec={{ tasks_org_user_home }}/.local/bin/tasks-org
+TryExec={{ tasks_org_user_home }}/.local/bin/tasks-org
+Icon=tasksorg-llc-tasks-org
+Terminal=false
+Categories=Office;ProjectManagement;
+Keywords=tasks;todo;reminders;caldav;
+StartupWMClass=MainKt

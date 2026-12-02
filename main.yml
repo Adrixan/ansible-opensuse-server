@@ -273,3 +273,9 @@
         name: slskd
       when: enable_slskd | default(false) | bool
       tags: [slskd]
+
+    - name: Include tasks_org role
+      ansible.builtin.include_role:
+        name: tasks_org
+      when: enable_tasks_org | default(false) | bool
+      tags: [tasks_org]

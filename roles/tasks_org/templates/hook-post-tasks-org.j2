@@ -1,0 +1,11 @@
+#!/bin/sh
+# {{ ansible_managed }} (role tasks_org)
+# topgrade-nightly post hook: update the Tasks.org AppImage of {{ tasks_org_user }} past the cooldown.
+# Its last output line is the note in the run summary; a failure fails the Healthchecks ping only.
+home=$(getent passwd {{ tasks_org_user | quote }} | cut -d: -f6) || exit 1
+exec runuser -u {{ tasks_org_user | quote }} -- env -i HOME="$home" USER={{ tasks_org_user | quote }} LANG=C.UTF-8 \
+  PATH=/usr/local/bin:/usr/bin:/bin \
+{% for key, value in tasks_org_env.items() if key != 'HOME' %}
+  {{ key }}={{ value | string | quote }} \
+{% endfor %}
+  timeout 20m /usr/local/bin/tasks-org-update

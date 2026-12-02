@@ -1,0 +1,31 @@
+---
+# Tasks.org desktop app (AppImage) for the desktop user on hosts with a GUI (Peter, 2026-12-02)
+tasks_org_user: "{{ target_user | default('Adrixan') }}"
+tasks_org_user_home: "{{ target_user_home | default('/home/' + tasks_org_user) }}"
+# Install only where the default target is graphical.target or graphical.target is active right now; a
+# text-mode host (schulpc) skips the role and picks it up once it runs a desktop. false installs anywhere.
+tasks_org_gui_only: true
+# Minimum version (no pin): tasks-org-update takes the newest stable release past the cooldown, never below this
+tasks_org_min_version: "15.14.2"
+tasks_org_cooldown_hours: 24
+# Reviewed release digests per version and architecture (GitHub asset digest, checked 2026-12-02). A release
+# listed here must still carry this digest; later releases rely on the release metadata digest alone.
+tasks_org_reviewed_sha256:
+  "15.14.2":
+    x86_64: 43bed21c6d55eff4cb0af86dbcb00115dd21bd02270bd4d0b5a2df21fd1b80cd
+    aarch64: 2b87a597c4a55deba7b12bd4a07734e6d84f6ece6dd44167eaff64a43d16c7e3
+# AppImages kept in ~/Applications (the active one plus the previous)
+tasks_org_keep: 2
+# topgrade-nightly post hook /etc/topgrade/post.d/40-tasks-org (update past the cooldown)
+tasks_org_post_hook: true
+# The AppImage runtime mounts through FUSE (fusermount3); desktop-file-validate checks the launcher
+tasks_org_packages: [fuse3, desktop-file-utils]
+# Environment of tasks-org-update (role run and nightly hook)
+tasks_org_env:
+  HOME: "{{ tasks_org_user_home }}"
+  TASKS_ORG_COOLDOWN_HOURS: "{{ tasks_org_cooldown_hours }}"
+  TASKS_ORG_MIN_VERSION: "{{ tasks_org_min_version }}"
+  TASKS_ORG_KEEP: "{{ tasks_org_keep }}"
+  TASKS_ORG_REVIEWED_SHA256: >-
+    {% for v, d in tasks_org_reviewed_sha256.items() if ansible_facts['architecture'] in d
+    %}{{ v }}={{ d[ansible_facts['architecture']] }}{{ '' if loop.last else ' ' }}{% endfor %}
