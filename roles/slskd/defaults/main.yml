@@ -19,6 +19,7 @@ slskd_root: /opt/slskd
 slskd_state_dir: /var/lib/slskd
 slskd_conf_dir: /etc/slskd
 slskd_data_root: /srv/media/soulseek
+# A data root under /home is bind-mounted into the sandbox and its parent (the home directory) is left alone.
 slskd_cooldown_hours: 24
 # .NET loads the system ICU (libicuNN, versioned name, present with any desktop or base pattern)
 slskd_packages: [curl, unzip]
@@ -27,6 +28,9 @@ slskd_packages: [curl, unzip]
 # on the host into slskd_conf_dir/secrets.env (root, 0600)
 slskd_web_port: 5030
 slskd_web_admin_user: admin
+# false switches the web login off, only for a host where something in front of the loopback port authenticates
+# (m11x: Cloudflare Access, Peter 2026-12-02)
+slskd_web_auth: true
 
 # Soulseek network account: from the controller's environment (yadm-encrypted ~/.config/ai/env.local);
 # without it slskd starts with flags.no_connect and does not log in

@@ -29,7 +29,7 @@ web:
   https:
     disabled: true
   authentication:
-    disabled: false
+    disabled: {{ (not (slskd_web_auth | bool)) | lower }}
 retention:
   logs: 30
 logger:

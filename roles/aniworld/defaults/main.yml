@@ -20,6 +20,8 @@ aniworld_root: /opt/aniworld
 aniworld_state_dir: /var/lib/aniworld
 aniworld_conf_dir: /etc/aniworld
 aniworld_download_root: /srv/media/aniworld
+# A download root under /home is bind-mounted into the sandbox (ProtectHome=tmpfs hides /home otherwise)
+# and its parent (the home directory) is left alone.
 aniworld_python: /usr/bin/python3
 aniworld_cooldown_hours: 24
 
@@ -55,7 +57,9 @@ aniworld_settings:
 # Per-host additions or overrides of aniworld_settings (hosts file)
 aniworld_settings_host: {}
 
-# The app's own login (no proxy in front of it): an admin created from the environment on first start
+# The app's own login: an admin created from the environment on first start. false switches it off, only for a
+# host where something in front of the loopback port authenticates (m11x: Cloudflare Access, Peter 2026-12-02).
+aniworld_web_auth: true
 aniworld_web_admin_user: admin
 # Seed a fresh install with this aniworld.db (path on the controller); never overwrites an existing database
 aniworld_import_db: ""

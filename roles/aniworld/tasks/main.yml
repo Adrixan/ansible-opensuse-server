@@ -99,6 +99,7 @@
     owner: root
     group: root
     mode: '0755'
+  when: aniworld_download_root is not match('/home/')
 
 - name: Create the download folders
   ansible.builtin.file:

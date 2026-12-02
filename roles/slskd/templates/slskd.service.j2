@@ -37,7 +37,11 @@ PrivateIPC=yes
 PrivateTmp=true
 PrivateDevices=true
 NoNewPrivileges=true
+{% if slskd_data_root is match('/home/') %}
+BindPaths={{ slskd_data_root }}
+{% else %}
 ReadWritePaths={{ slskd_data_root }}
+{% endif %}
 {% for share in slskd_shares %}
 BindReadOnlyPaths={{ share }}
 {% endfor %}
