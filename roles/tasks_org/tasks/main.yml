@@ -1,0 +1,41 @@
+---
+# Tasks.org desktop app (AppImage from the tasks/tasks GitHub releases that download.tasks.org links) for the
+# desktop user on GUI hosts. tasks-org-update (files/) does the work as that user; the role installs it, runs it
+# (with --check in check mode), writes the launcher and the nightly post hook 40-tasks-org.
+# Rollback: rm /etc/topgrade/post.d/40-tasks-org /usr/local/bin/tasks-org-update; as the user:
+# rm -rf ~/Applications/tasks-org-* ~/.local/bin/tasks-org ~/.local/share/applications/tasks-org.desktop
+# ~/.local/share/icons/hicolor/*/apps/tasksorg-llc-tasks-org.png (app data in ~/.local/share and ~/.config stays).
+
+- name: Read the default systemd target
+  ansible.builtin.command:
+    argv: [systemctl, get-default]
+  register: tasks_org_default_target
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check whether graphical.target is active
+  ansible.builtin.command:
+    argv: [systemctl, is-active, graphical.target]
+  register: tasks_org_graphical_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Decide whether this host runs a GUI
+  ansible.builtin.set_fact:
+    tasks_org_gui_host: >-
+      {{ not (tasks_org_gui_only | bool)
+         or tasks_org_default_target.stdout | trim == 'graphical.target'
+         or tasks_org_graphical_active.stdout | trim == 'active' }}
+
+- name: Report the skip on a host without a GUI
+  ansible.builtin.debug:
+    msg: >-
+      Tasks.org skipped: default target {{ tasks_org_default_target.stdout | trim }}, graphical.target
+      {{ tasks_org_graphical_active.stdout | trim }}; the role installs it once this host runs a desktop
+  when: not tasks_org_gui_host | bool
+
+- name: Install Tasks.org on a GUI host
+  ansible.builtin.include_tasks: install.yml
+  when: tasks_org_gui_host | bool
