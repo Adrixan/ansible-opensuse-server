@@ -1,0 +1,11 @@
+---
+- name: Restart authelia
+  ansible.builtin.systemd_service:
+    name: authelia.service
+    state: restarted
+    daemon_reload: true
+
+- name: Reload caddy
+  ansible.builtin.systemd_service:
+    name: caddy.service
+    state: reloaded

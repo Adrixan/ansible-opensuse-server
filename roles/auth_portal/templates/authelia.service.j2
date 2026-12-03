@@ -1,0 +1,44 @@
+# {{ ansible_managed }}
+# Authelia login portal (role auth_portal) on 127.0.0.1:{{ auth_portal_port }}; Caddy in front.
+[Unit]
+Description=Authelia single sign-on portal (127.0.0.1:{{ auth_portal_port }})
+Documentation=https://www.authelia.com
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=authelia
+Group=authelia
+EnvironmentFile={{ auth_portal_conf_dir }}/env
+ExecStart={{ auth_portal_root }}/current/authelia --config {{ auth_portal_conf_dir }}/configuration.yml
+Restart=on-failure
+RestartSec=10
+MemoryHigh=120M
+MemoryMax=240M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths={{ auth_portal_state_dir }}
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
