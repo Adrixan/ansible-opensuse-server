@@ -46,3 +46,37 @@ topgrade_nightly_post_boot_check: ""  # command after an unattended reboot; outp
 # this many minutes apart, up to this many attempts in all; recovered = warning, still failing = failed run
 topgrade_nightly_retry_wait_min: 5
 topgrade_nightly_retry_attempts: 3
+# System services from openSUSE packages (Peter, 2026-12-03: "all services on m11x get automated updates"):
+# zypper updates them in the system step; the post hook 80-services then reports each watched service
+# (UP_TO_DATE or CHANGED old -> new) and checks its health: active, plus an optional check, http://... (any answer
+# below 500) or cmd:... (exit 0). A failed check fails the run; packages get no automatic rollback (a dup moves a
+# package with its libraries, no snapshots on ext4). Entries: {unit: x.service, package: rpm name, check: ...}
+topgrade_nightly_services: []
+# Restart the services `zypper ps -sss` lists (they still run replaced libraries) inside the reboot window;
+# hold units wait for the next reboot, desktop units for a night without an active, unlocked desktop session.
+topgrade_nightly_restart_stale: false
+topgrade_nightly_restart_hold:
+  - dbus*.service              # the system bus: everything hangs on it
+  - display-manager*.service   # ends the desktop session
+  - sddm.service
+  - systemd-*.service          # logind, journald, udevd and friends: the reboot takes them
+  - user@*.service
+  - getty@*.service
+  - serial-getty@*.service
+  - NetworkManager.service     # would drop the tunnel this machine is reached through
+  - wpa_supplicant.service
+  - auditd.service             # refuses a manual restart
+topgrade_nightly_restart_desktop:
+  - bluetooth.service
+  - bumblebeed.service         # ends programs running on the discrete GPU
+  - upower.service
+  - power-profiles-daemon.service
+  - udisks2.service
+  - rtkit-daemon.service
+  - accounts-daemon.service
+  - switcheroo-control.service
+  - pipewire*.service
+  - cups.service
+# Shared osv-scanner exceptions for the release-binary gate (osv-binary-gate), one [[IgnoredVulns]] per accepted
+# finding with the reason; empty: no exceptions (the file is removed)
+topgrade_nightly_osv_ignored: []   # [{id: GO-2026-1234, reason: "..."}]

@@ -18,6 +18,10 @@ c="$T/calls/$1"; n=\$(( \$(cat "\$c" 2>/dev/null || echo 0) + 1 )); echo "\$n" >
 case "$2" in
   always) echo "error: Failed to fetch: https://pypi.org/simple/oci/"; echo "Caused by: operation timed out"; echo "FAILED: uv tools oci-cli"; exit 1 ;;
   error) echo "FAILED: permission denied writing /usr/local/bin/tool"; exit 1 ;;
+  multi) echo "CHANGED: syncthing 2.1.7 -> 2.1.8, restarted, healthy"; echo "some progress output"
+         echo "UP_TO_DATE: caddy 2.11.4"; echo "services: 2 checked, 0 failed" ;;
+  multifail) echo "UP_TO_DATE: caddy 2.11.4"; echo "FAILED: transmission-daemon@u not active after the restart"
+             echo "FAILED: 1 of 2 services"; exit 1 ;;
   *) if ((n <= $2)); then echo "Caused by: operation timed out"; echo "FAILED: uv tools oci-cli"; exit 1; fi
      echo "UP_TO_DATE: $1" ;;
 esac
@@ -73,6 +77,19 @@ setup topgradedown 5; run
 check "topgrade keeps failing on the network: run fails" test "$RC" -eq 1
 check "  three topgrade attempts" test "$(calls topgrade)" -eq 3
 check "  final line" has 'topgrade: failed after 3 attempts \(network\)'
+
+setup multi; mkhook 80-services multi; run
+check "multi-service hook: run succeeds" test "$RC" -eq 0
+check "  one line per service" has 'post hook 80-services: CHANGED: syncthing 2.1.7 -> 2.1.8'
+check "  second service line" has 'post hook 80-services: UP_TO_DATE: caddy 2.11.4'
+check "  summary line" has 'post hook 80-services: services: 2 checked'
+check "  no progress noise" bash -c '! grep -q "80-services: some progress" <<<"$1"' _ "$OUT"
+
+setup multifail; mkhook 80-services multifail; run
+check "multi-service hook failure: run fails" test "$RC" -eq 1
+check "  failed service line" has 'post hook 80-services: FAILED: transmission-daemon@u not active'
+check "  healthy service line" has 'post hook 80-services: UP_TO_DATE: caddy'
+check "  failure summary" has 'post hook 80-services: failed \(FAILED: 1 of 2 services\)'
 
 echo "$pass passed, $fail failed"
 ((fail == 0))

@@ -98,13 +98,14 @@
     group: "{{ slskd_group }}"
   loop: "{{ slskd_shares }}"
 
-- name: Install the release cooldown helper (shared with topgrade_nightly)
+- name: Install the update helpers shared with topgrade_nightly (release cooldown, state snapshot)
   ansible.builtin.copy:
-    src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown"
-    dest: /usr/local/libexec/release-past-cooldown
+    src: "{{ role_path }}/../topgrade_nightly/files/{{ item }}"
+    dest: "/usr/local/libexec/{{ item }}"
     owner: root
     group: root
     mode: '0755'
+  loop: [release-past-cooldown, service-snapshot]
 
 - name: Install slskd-update
   ansible.builtin.copy:
@@ -191,6 +192,8 @@
     SLSKD_USER: "{{ slskd_user }}"
     SLSKD_WEB_PORT: "{{ slskd_web_port | string }}"
     SLSKD_COOLDOWN_HOURS: "{{ slskd_cooldown_hours | string }}"
+    SLSKD_CONF: "{{ slskd_conf_dir }}"
+    SLSKD_STATE: "{{ slskd_state_dir }}"
   register: slskd_update
   changed_when: (slskd_update.stdout_lines | last | default('')) is match('(CHANGED|INSTALLED):')
   when: not ansible_check_mode
@@ -237,7 +240,7 @@
       # Managed by Ansible (role slskd), changes are overwritten
       # topgrade-nightly post hook (role slskd): update slskd past the cooldown.
       export SLSKD_ROOT={{ slskd_root }} SLSKD_USER={{ slskd_user }} SLSKD_WEB_PORT={{ slskd_web_port }}
-      export SLSKD_COOLDOWN_HOURS={{ slskd_cooldown_hours }}
+      export SLSKD_COOLDOWN_HOURS={{ slskd_cooldown_hours }} SLSKD_CONF={{ slskd_conf_dir }} SLSKD_STATE={{ slskd_state_dir }}
       exec /usr/local/sbin/slskd-update
   when: slskd_post_hook | bool
 

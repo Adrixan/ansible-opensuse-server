@@ -2,14 +2,18 @@
 # Install or update slskd (role slskd; also the topgrade-nightly post hook 71-slskd). Target: the newest stable
 # GitHub release of slskd/slskd past the cooldown. The linux-x64 zip is checked against the sha256 digest of the
 # release metadata, unpacked into RELEASES/<version>, and must print its version when started as the service user
-# (a build for a newer .NET that refuses this CPU fails here and changes nothing). The link CURRENT moves, the
-# unit restarts and /health must answer "Healthy"; otherwise the link goes back to the previous release.
-# Last line: UP_TO_DATE, CHANGED, INSTALLED or FAILED with a reason (the nightly report reads it).
+# (a build for a newer .NET that refuses this CPU fails here and changes nothing). The unit stops, config and state
+# (databases; a new release may migrate them) are saved with service-snapshot, the link CURRENT moves, the unit
+# restarts and /health must answer "Healthy"; otherwise the previous release and the saved state come back.
+# No osv-scanner gate: the self-contained .NET single-file build carries no dependency manifest to audit.
+# Last line: UP_TO_DATE, CHANGED, INSTALLED, ROLLED_BACK or FAILED (the nightly report reads it).
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
 readonly ROOT=${SLSKD_ROOT:-/opt/slskd}
+readonly CONF=${SLSKD_CONF:-/etc/slskd} STATE=${SLSKD_STATE:-/var/lib/slskd}
+readonly SNAP=/usr/local/libexec/service-snapshot
 readonly RELEASES=$ROOT/releases CURRENT=$ROOT/current
 readonly HELPER=/usr/local/libexec/release-past-cooldown
 readonly COOLDOWN_HOURS=${SLSKD_COOLDOWN_HOURS:-24}
@@ -85,12 +89,24 @@ fi
 
 rm -rf -- "$new"; mv -T "$stage" "$new"
 old=$(readlink -f "$CURRENT" 2>/dev/null || true)
+enabled=false
+systemctl is-enabled --quiet "$UNIT" 2>/dev/null && enabled=true
+if $enabled && [[ -n $old ]]; then
+  systemctl stop "$UNIT"
+  if ! "$SNAP" save slskd "$CONF" "$STATE" >/dev/null 2>&1; then
+    systemctl start "$UNIT"; fail "could not save the slskd config and state; $have stays"
+  fi
+fi
 ln -sfn "$new" "$CURRENT.tmp" && mv -T "$CURRENT.tmp" "$CURRENT"
 if ! restart_if_enabled; then
   if [[ -n $old && -d $old && $old != "$new" ]]; then
+    systemctl stop "$UNIT"
     ln -sfn "$old" "$CURRENT.tmp" && mv -T "$CURRENT.tmp" "$CURRENT"
-    systemctl restart "$UNIT"
-    fail "slskd $target not healthy on 127.0.0.1:$PORT, rolled back to $have"
+    "$SNAP" restore slskd >/dev/null 2>&1 || restore_note=" (state restore failed)"
+    systemctl start "$UNIT"
+    if healthy; then echo "ROLLED_BACK: slskd $target not healthy on 127.0.0.1:$PORT, $have and its state are back${restore_note:-}"
+    else echo "FAILED: slskd $target not healthy, and $have is not either after the rollback${restore_note:-}"; fi
+    exit 1
   fi
   fail "slskd $target not healthy on 127.0.0.1:$PORT"
 fi

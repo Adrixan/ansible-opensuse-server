@@ -11,9 +11,13 @@
       - topgrade_nightly_reboot_from | int < topgrade_nightly_reboot_until | int
       - topgrade_nightly_firmware in ['off', 'report', 'install']
       - topgrade_nightly_firmware_report is not defined
+      - topgrade_nightly_services | selectattr('unit', 'defined') | selectattr('package', 'defined') | list | length == topgrade_nightly_services | length
+      - topgrade_nightly_services | map(attribute='unit') | select('match', '^[A-Za-z0-9@._-]+\.service$') | list | length == topgrade_nightly_services | length
+      - topgrade_nightly_services | map(attribute='check') | select('defined') | reject('match', '^(https?://[^ |]+|cmd:[^|]+)?$') | list | length == 0
     fail_msg: >-
       Check topgrade_nightly_steps (no firmware, self_update, ruby_gems), _time (HH:MM), the reboot window and
-      topgrade_nightly_firmware (off, report, install; topgrade_nightly_firmware_report is gone: drop it from hosts)
+      topgrade_nightly_firmware (off, report, install; topgrade_nightly_firmware_report is gone: drop it from hosts) and
+      topgrade_nightly_services (unit x.service, package, optional check http://... or cmd:..., no "|")
 
 - name: Install topgrade
   community.general.zypper:
@@ -137,14 +141,36 @@
     path: /usr/local/bin/cloudflared
   register: topgrade_nightly_cloudflared
 
-- name: Install the release cooldown helper
+# Shared by the update hooks of this and other roles (aniworld, slskd, filebrowser, auth_portal copy the same files)
+- name: Install the update helpers (release cooldown, osv-scanner gate, config and state snapshot)
   ansible.builtin.copy:
-    src: release-past-cooldown
-    dest: /usr/local/libexec/release-past-cooldown
+    src: "{{ item }}"
+    dest: "/usr/local/libexec/{{ item }}"
     owner: root
     group: root
     mode: '0755'
+  loop: [release-past-cooldown, osv-binary-gate, service-snapshot]
+
+- name: Install osv-scanner for the release-binary gate
+  community.general.zypper:
+    name: osv-scanner
+    state: present
   when: topgrade_nightly_cloudflared_update | bool and topgrade_nightly_cloudflared.stat.exists
+
+- name: Install the accepted osv-scanner findings
+  ansible.builtin.template:
+    src: osv-scanner.toml.j2
+    dest: /etc/topgrade/osv-scanner.toml
+    owner: root
+    group: root
+    mode: '0644'
+  when: topgrade_nightly_osv_ignored | length > 0
+
+- name: Remove the accepted findings file where there are none
+  ansible.builtin.file:
+    path: /etc/topgrade/osv-scanner.toml
+    state: absent
+  when: topgrade_nightly_osv_ignored | length == 0
 
 - name: Install or remove the cloudflared update hook
   ansible.builtin.copy:
@@ -160,6 +186,12 @@
     path: /etc/topgrade/post.d/60-cloudflared
     state: absent
   when: not (topgrade_nightly_cloudflared_update | bool and topgrade_nightly_cloudflared.stat.exists)
+
+- name: Remove the script of the old cloudflared-update timer
+  ansible.builtin.file:
+    path: /usr/local/sbin/cloudflared-update
+    state: absent
+  when: topgrade_nightly_cloudflared_update | bool
 
 - name: Stop and disable the cloudflared-update timer
   ansible.builtin.systemd_service:
@@ -178,6 +210,36 @@
   when: topgrade_nightly_cloudflared_update | bool
   register: topgrade_nightly_cloudflared_units
   notify: Reload systemd
+
+- name: Install the service watch settings
+  ansible.builtin.template:
+    src: services.conf.j2
+    dest: /etc/topgrade/services.conf
+    owner: root
+    group: root
+    mode: '0644'
+  when: topgrade_nightly_services | length > 0 or topgrade_nightly_restart_stale | bool
+
+- name: Install or remove the service hooks (versions before, report, health and stale restarts after the update)
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - { src: hook-pre-service-versions, dest: /etc/topgrade/pre.d/05-service-versions }
+    - { src: hook-post-services, dest: /etc/topgrade/post.d/80-services }
+  loop_control:
+    label: "{{ item.dest }}"
+  when: topgrade_nightly_services | length > 0 or topgrade_nightly_restart_stale | bool
+
+- name: Remove the service hooks where nothing is watched
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/etc/topgrade/services.conf, /etc/topgrade/pre.d/05-service-versions, /etc/topgrade/post.d/80-services]
+  when: not (topgrade_nightly_services | length > 0 or topgrade_nightly_restart_stale | bool)
 
 - name: Install the topgrade allow-list
   ansible.builtin.template:

@@ -1,28 +1,79 @@
 #!/usr/bin/env bash
-# topgrade-nightly post hook (topgrade_nightly, consolidation C5): update the hand-installed cloudflared to
-# the newest stable GitHub release that is at least COOLDOWN_HOURS old, restart the tunnel service after an
-# update. `cloudflared update` always takes the newest release, so while that one is still in the cooldown
-# the hook waits a night. Replaces the cloudflared-update timer. Last line: the note in the run summary.
+# topgrade-nightly post hook (topgrade_nightly, consolidation C5): update the hand-installed cloudflared to the
+# newest stable GitHub release that is at least COOLDOWN_HOURS old. The linux binary of that tag is checked
+# against the sha256 digest GitHub records for the asset, must print the tag's version, and passes the
+# osv-scanner gate (osv-binary-gate: no vulnerabilities the installed binary does not have already). The old
+# binary stays as $PREV for one cycle; after the swap the tunnel restarts and its /ready endpoint must answer
+# 200, otherwise the old binary comes back. Replaces the cloudflared-update timer.
+# Last line: UP_TO_DATE, CHANGED, HELD, ROLLED_BACK or FAILED (the note in the run summary).
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
 readonly BIN=/usr/local/bin/cloudflared HELPER=/usr/local/libexec/release-past-cooldown COOLDOWN_HOURS=24
+readonly GATE=/usr/local/libexec/osv-binary-gate PREV_DIR=/var/backups/service-updates UNIT=cloudflared.service
+readonly PREV=$PREV_DIR/cloudflared.prev
 [[ -x $BIN ]] || { echo "SKIP: no $BIN"; exit 0; }
-ver() { "$BIN" --version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n 1; }
-installed=$(ver)
-target=$(python3 -I "$HELPER" github cloudflare/cloudflared "$COOLDOWN_HOURS") || { echo "FAILED: no cloudflared release past the cooldown found"; exit 1; }
-newest=$(python3 -I "$HELPER" github cloudflare/cloudflared 0) || { echo "FAILED: GitHub releases unreachable"; exit 1; }
-if [[ -z $installed || $(printf '%s\n%s\n' "$target" "$installed" | sort -V | tail -n 1) == "$installed" ]]; then
-  echo "UP_TO_DATE: cloudflared ${installed:-unknown}"; exit 0
+ver() { "$1" --version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n 1; }
+
+# The tunnel is up when its metrics server answers /ready with 200 (at least one edge connection).
+ready() {
+  local addr code
+  for _ in $(seq 1 30); do
+    systemctl is-failed --quiet "$UNIT" && return 1
+    for addr in $(ss -Htlnp 2>/dev/null | awk '/"cloudflared"/ {print $4}'); do
+      code=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$addr/ready" || true)
+      [[ $code == 200 ]] && return 0
+    done
+    sleep 2
+  done
+  # no metrics listener at all (older setups): a unit that stayed active for a minute counts
+  [[ -z $(ss -Htlnp 2>/dev/null | awk '/"cloudflared"/') ]] && systemctl is-active --quiet "$UNIT"
+}
+
+installed=$(ver "$BIN")
+tag=$(python3 -I "$HELPER" github cloudflare/cloudflared "$COOLDOWN_HOURS") || { echo "FAILED: no cloudflared release past the cooldown found"; exit 1; }
+[[ $tag =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || { echo "FAILED: unexpected cloudflared tag '$tag'"; exit 1; }
+if [[ -n $installed && $(printf '%s\n%s\n' "$tag" "$installed" | sort -V | tail -n 1) == "$installed" ]]; then
+  echo "UP_TO_DATE: cloudflared $installed"; exit 0
 fi
-if [[ $newest != "$target" ]]; then
-  echo "WAIT: cloudflared $newest is in the ${COOLDOWN_HOURS} h cooldown, $installed kept"; exit 0
+
+case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) echo "FAILED: unsupported architecture $(uname -m)"; exit 1 ;; esac
+read -r url digest < <(curl -fsSL --proto '=https' -m 60 "https://api.github.com/repos/cloudflare/cloudflared/releases/tags/$tag" |
+  python3 -I -c '
+import json, sys
+for a in json.load(sys.stdin)["assets"]:
+    if a["name"] == sys.argv[1] and (a.get("digest") or "").startswith("sha256:"):
+        print(a["browser_download_url"], a["digest"][7:]); sys.exit(0)
+sys.exit(1)' "cloudflared-linux-$arch") || { echo "FAILED: cloudflared $tag: no linux-$arch binary with a sha256 digest"; exit 1; }
+[[ ${digest:-} =~ ^[0-9a-f]{64}$ ]] || { echo "FAILED: cloudflared $tag: no linux-$arch binary with a sha256 digest"; exit 1; }
+
+work=$(mktemp -d) || { echo "FAILED: mktemp"; exit 1; }
+trap 'rm -rf -- "$work"' EXIT
+curl -fsSL --proto '=https' --retry 3 -m 600 -o "$work/cloudflared" "$url" || { echo "FAILED: download of cloudflared $tag"; exit 1; }
+echo "$digest  $work/cloudflared" | sha256sum -c --quiet - >/dev/null 2>&1 || { echo "FAILED: sha256 mismatch for cloudflared $tag"; exit 1; }
+chmod 0755 "$work/cloudflared"
+[[ $(ver "$work/cloudflared") == "$tag" ]] || { echo "FAILED: cloudflared $tag does not run or reports another version"; exit 1; }
+
+[[ -x $GATE ]] || { echo "FAILED: $GATE missing"; exit 1; }
+verdict=$("$GATE" "$work/cloudflared" "$BIN" --config /etc/topgrade/osv-scanner.toml 2>&1); gate_rc=$?
+verdict=$(tail -n 1 <<<"$verdict")
+case $gate_rc in
+  0) [[ $verdict == WARN:* ]] && echo "WARN: cloudflared $tag: ${verdict#WARN: }" ;;
+  3) echo "HELD: cloudflared $tag kept back, $installed stays: ${verdict#HELD: }"; exit 1 ;;
+  *) echo "FAILED: cloudflared $tag audit: ${verdict#FAILED: }"; exit 1 ;;
+esac
+
+install -d -m 0700 "$PREV_DIR"
+{ cp -p "$BIN" "$PREV.new" && mv -f "$PREV.new" "$PREV"; } || { echo "FAILED: could not keep the old cloudflared"; exit 1; }
+{ install -o root -g root -m 0755 "$work/cloudflared" "$BIN.new" && mv -f "$BIN.new" "$BIN"; } || { echo "FAILED: install of cloudflared $tag"; exit 1; }
+if systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
+  systemctl restart "$UNIT"
+  if ! ready; then
+    install -o root -g root -m 0755 "$PREV" "$BIN.new" && mv -f "$BIN.new" "$BIN"
+    systemctl restart "$UNIT"
+    if ready; then echo "ROLLED_BACK: cloudflared $tag did not connect, $installed is back and connected"
+    else echo "FAILED: cloudflared $tag did not connect, and $installed does not either after the rollback"; fi
+    exit 1
+  fi
 fi
-timeout 10m "$BIN" update >/dev/null 2>&1; code=$?
-if ((code == 11)); then
-  systemctl try-restart cloudflared.service || { echo "FAILED: cloudflared restart after the update"; exit 1; }
-elif ((code != 0)); then
-  echo "FAILED: cloudflared update exited $code"; exit 1
-fi
-now=$(ver)
-[[ $now == "$target" ]] || { echo "FAILED: cloudflared reports $now after updating to $target"; exit 1; }
-echo "CHANGED: cloudflared $installed -> $now"
+echo "CHANGED: cloudflared $installed -> $tag"

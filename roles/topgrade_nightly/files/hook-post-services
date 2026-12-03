@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# topgrade-nightly post hook (topgrade_nightly): after zypper's update, look after the system services that come
+# from openSUSE packages (config /etc/topgrade/services.conf, role variables topgrade_nightly_services and
+# topgrade_nightly_restart_*).
+# 1. Stale services: `zypper ps -sss` lists services that still run deleted (replaced) binaries or libraries.
+#    RESTART_STALE=true restarts them with `systemctl try-restart` inside the night window, except HOLD units
+#    (session, bus and network plumbing: they wait for the next reboot) and, while a desktop session is in use,
+#    DESKTOP units (audio, Bluetooth, power: they wait for a night without one). sshd restarts only after
+#    `sshd -t` accepts its configuration; open SSH connections survive a restart.
+# 2. Watched services (SERVICES entries "unit|package|check"): one report line each, UP_TO_DATE or
+#    CHANGED old -> new (the RPM scriptlets restart an updated service themselves, DISABLE_RESTART_ON_UPDATE=no),
+#    then a health check: active, plus the check (http://... must answer below 500; cmd:... must exit 0).
+# An unhealthy service is FAILED and fails the run (Healthchecks alert). There is no automatic rollback for
+# packages: a Tumbleweed `zypper dup` moves a package and its libraries together, and the root file system
+# (ext4) has no snapshots, so a single-package downgrade could leave the system inconsistent.
+# Test hooks: SERVICES_CONF, SERVICES_STATE, SERVICES_FORCE_WINDOW=1 (ignore the hour), SERVICES_DRY_RUN=1.
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+readonly CONF=${SERVICES_CONF:-/etc/topgrade/services.conf} STATE=${SERVICES_STATE:-/var/lib/topgrade-nightly}
+SERVICES=()
+RESTART_STALE=false
+WINDOW_FROM=1
+WINDOW_UNTIL=6
+HOLD_UNITS=""
+DESKTOP_UNITS=""
+# shellcheck source=/dev/null
+[[ -r $CONF ]] && . "$CONF"
+
+failed=0 restarted=0 deferred=0 checked=0
+declare -A done_units=()
+
+in_list() { # in_list <unit> <patterns>: the patterns are globs, matched without touching the file system
+  local x pats
+  read -ra pats <<<"$2"
+  # shellcheck disable=SC2053  # $x is a glob pattern on purpose
+  for x in "${pats[@]}"; do [[ $1 == $x ]] && return 0; done
+  return 1
+}
+in_window() {
+  [[ ${SERVICES_FORCE_WINDOW:-} == 1 ]] && return 0
+  local hour; hour=$(date +%-H)
+  ((hour >= WINDOW_FROM && hour < WINDOW_UNTIL))
+}
+# A graphical session that is active, not idle and not locked: someone works at the laptop right now.
+desktop_in_use() {
+  local id type state idle locked
+  while read -r id _; do
+    [[ -n $id ]] || continue
+    type=$(loginctl show-session "$id" -p Type --value 2>/dev/null)
+    state=$(loginctl show-session "$id" -p State --value 2>/dev/null)
+    idle=$(loginctl show-session "$id" -p IdleHint --value 2>/dev/null)
+    locked=$(loginctl show-session "$id" -p LockedHint --value 2>/dev/null)
+    [[ $type == x11 || $type == wayland ]] && [[ $state == active && $idle == no && $locked != yes ]] && return 0
+  done < <(loginctl list-sessions --no-legend 2>/dev/null)
+  return 1
+}
+# healthy <unit> [check]: active within 30 s, and the check passes within 60 s
+healthy() {
+  local unit=$1 check=${2:-} code
+  for _ in $(seq 1 15); do systemctl is-active --quiet "$unit" && break; sleep 2; done
+  systemctl is-active --quiet "$unit" || return 1
+  [[ -n $check ]] || return 0
+  for _ in $(seq 1 30); do
+    case $check in
+      http://* | https://*)
+        code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$check" || true)
+        [[ $code =~ ^[1-4][0-9][0-9]$ ]] && return 0 ;;
+      cmd:*)
+        # shellcheck disable=SC2086  # the configured command line is split on purpose
+        timeout 20 ${check#cmd:} >/dev/null 2>&1 && return 0 ;;
+      *) return 1 ;;
+    esac
+    sleep 2
+  done
+  return 1
+}
+# restart <unit> [check]: try-restart (only a running unit) and check it
+restart() {
+  local unit=$1 check=${2:-}
+  if [[ $unit == sshd.service ]] && ! sshd -t >/dev/null 2>&1; then
+    echo "FAILED: $unit runs old libraries, but sshd -t rejects the configuration: not restarted"; failed=$((failed + 1)); return
+  fi
+  if [[ ${SERVICES_DRY_RUN:-} == 1 ]]; then echo "RESTARTED: $unit (dry run, old libraries)"; restarted=$((restarted + 1)); return; fi
+  if systemctl try-restart "$unit" && healthy "$unit" "$check"; then
+    echo "RESTARTED: $unit (it ran old libraries), healthy"; restarted=$((restarted + 1))
+  else
+    echo "FAILED: $unit not healthy after the restart for new libraries"; failed=$((failed + 1))
+  fi
+}
+
+declare -A check_of=() pkg_of=()
+for entry in "${SERVICES[@]}"; do
+  IFS='|' read -r unit pkg check <<<"$entry"
+  [[ -n $unit ]] || continue
+  check_of[$unit]=$check; pkg_of[$unit]=$pkg
+done
+
+# 1. services that still run replaced files
+stale=()
+if [[ $RESTART_STALE == true ]]; then
+  while read -r name; do
+    [[ -n $name ]] || continue
+    [[ $name == *.* ]] || name=$name.service
+    stale+=("$name")
+  done < <(zypper -q ps -sss 2>/dev/null)
+fi
+busy=no; desktop_in_use && busy=yes
+for unit in "${stale[@]}"; do
+  if in_list "$unit" "$HOLD_UNITS"; then
+    echo "DEFERRED: $unit runs old libraries; held, it restarts with the next reboot"; deferred=$((deferred + 1))
+  elif ! in_window; then
+    echo "DEFERRED: $unit runs old libraries; outside the window $WINDOW_FROM-$WINDOW_UNTIL"; deferred=$((deferred + 1))
+  elif [[ $busy == yes ]] && in_list "$unit" "$DESKTOP_UNITS"; then
+    echo "DEFERRED: $unit runs old libraries; a desktop session is in use"; deferred=$((deferred + 1))
+  else
+    done_units[$unit]=1   # restarted and checked here; the watch below only reports its version
+    restart "$unit" "${check_of[$unit]:-}"
+  fi
+done
+
+# 2. watched services: version line and health
+declare -A before=()
+if [[ -r $STATE/service-versions ]]; then
+  while read -r pkg ver; do [[ -n $pkg ]] && before[$pkg]=$ver; done <"$STATE/service-versions"
+fi
+for unit in "${!pkg_of[@]}"; do
+  pkg=${pkg_of[$unit]} check=${check_of[$unit]}
+  if ! systemctl is-enabled --quiet "$unit" 2>/dev/null && ! systemctl is-active --quiet "$unit"; then
+    echo "SKIP: $unit is neither enabled nor running"; continue
+  fi
+  checked=$((checked + 1))
+  now=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$pkg" 2>/dev/null) || now=none
+  was=${before[$pkg]:-unknown}
+  if [[ -n ${done_units[$unit]:-} ]]; then
+    # already restarted and checked above; still report the version
+    [[ $was == "$now" || $was == unknown ]] && echo "UP_TO_DATE: $unit ($pkg $now)" || echo "CHANGED: $unit ($pkg $was -> $now)"
+    continue
+  fi
+  if healthy "$unit" "$check"; then
+    if [[ $was == "$now" || $was == unknown ]]; then echo "UP_TO_DATE: $unit ($pkg $now), healthy"
+    else echo "CHANGED: $unit ($pkg $was -> $now), restarted by the package, healthy"; fi
+  else
+    [[ $was == "$now" || $was == unknown ]] && ver=$now || ver="$was -> $now"
+    echo "FAILED: $unit ($pkg $ver) not healthy${check:+ ($check)}; no automatic rollback for packages"
+    failed=$((failed + 1))
+  fi
+done
+
+summary="services: ${#pkg_of[@]} watched, ${#stale[@]} on old libraries, $restarted restarted, $deferred deferred, $failed failed"
+if ((failed > 0)); then echo "FAILED: $summary"; exit 1; fi
+echo "$summary"

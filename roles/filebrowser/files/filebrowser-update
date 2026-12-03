@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Install or update FileBrowser Quantum (role filebrowser; also the topgrade-nightly post hook 73-filebrowser).
 # Target: the newest release whose tag ends in "-stable" (the project also publishes "-beta" releases that are not
-# marked as pre-releases), published before the cooldown. The binary is checked against the sha256 digest GitHub
-# records for the release asset, must print its version, then the link CURRENT moves, the unit restarts and must
-# answer on 127.0.0.1; otherwise the link goes back.
-# Last line: UP_TO_DATE, CHANGED, INSTALLED or FAILED with a reason (the nightly report reads it).
+# marked as pre-releases), published before the cooldown; never older than the installed one. The binary is
+# checked against the sha256 digest GitHub records for the release asset, must print its version and passes the
+# osv-scanner gate (osv-binary-gate: no vulnerabilities the installed release does not have already; this build
+# carries no Go build info, so the gate reports "not auditable"). Then the unit stops, config and state
+# (database, index) are saved with service-snapshot, the link CURRENT moves and the unit must answer on
+# 127.0.0.1; otherwise the old release and the saved state come back.
+# FILEBROWSER_TARGET=vX.Y.Z-stable installs that stable release instead (a rollback by hand, or a test).
+# Last line: UP_TO_DATE, CHANGED, INSTALLED, HELD or FAILED with a reason (the nightly report reads it).
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
@@ -13,7 +17,10 @@ readonly ROOT=${FILEBROWSER_ROOT:-/opt/filebrowser}
 readonly RELEASES=$ROOT/releases CURRENT=$ROOT/current
 readonly PORT=${FILEBROWSER_PORT:-18090}
 readonly BASE=${FILEBROWSER_BASE_URL:-/}
+readonly CONF=${FILEBROWSER_CONF:-/etc/filebrowser} STATE=${FILEBROWSER_STATE:-/var/lib/filebrowser}
 readonly COOLDOWN_HOURS=${FILEBROWSER_COOLDOWN_HOURS:-24}
+readonly PIN=${FILEBROWSER_TARGET:-}
+readonly GATE=/usr/local/libexec/osv-binary-gate SNAP=/usr/local/libexec/service-snapshot
 readonly REPO=gtsteffaniak/filebrowser UNIT=filebrowser.service KEEP=2
 
 fail() { echo "FAILED: $*"; exit 1; }
@@ -25,14 +32,19 @@ healthy() {
   done
   return 1
 }
+vnum() { local v=${1#v}; echo "${v%-stable}"; }
 
+[[ -z $PIN || $PIN =~ ^v[0-9]+\.[0-9]+\.[0-9]+-stable$ ]] || fail "FILEBROWSER_TARGET must look like v1.2.3-stable"
 case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) fail "unsupported architecture $(uname -m)" ;; esac
 asset=linux-$arch-filebrowser
 read -r tag url digest < <(curl -fsSL --proto '=https' "https://api.github.com/repos/$REPO/releases?per_page=50" | python3 -I -c '
 import json, sys, time, calendar
 cutoff = time.time() - float(sys.argv[1]) * 3600
+pin = sys.argv[3]
 for r in json.load(sys.stdin):
     if r["draft"] or r["prerelease"] or not r["tag_name"].endswith("-stable"):
+        continue
+    if pin and r["tag_name"] != pin:
         continue
     if calendar.timegm(time.strptime(r["published_at"], "%Y-%m-%dT%H:%M:%SZ")) > cutoff:
         continue
@@ -40,27 +52,61 @@ for r in json.load(sys.stdin):
         if a["name"] == sys.argv[2] and (a.get("digest") or "").startswith("sha256:"):
             print(r["tag_name"], a["browser_download_url"], a["digest"][7:])
             sys.exit(0)
-sys.exit(1)' "$COOLDOWN_HOURS" "$asset") || fail "no stable release past the cooldown with a $asset digest"
+sys.exit(1)' "$COOLDOWN_HOURS" "$asset" "$PIN") || fail "no stable release ${PIN:+$PIN }past the cooldown with a $asset digest"
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-stable$ && $digest =~ ^[0-9a-f]{64}$ ]] || fail "unexpected release data"
 old=$(readlink "$CURRENT" 2>/dev/null || true)
-if [[ $old == "$RELEASES/$tag" && -x $old/filebrowser ]]; then echo "UP_TO_DATE: $tag"; exit 0; fi
+if [[ $old == "$RELEASES/$tag" && -x $old/filebrowser ]]; then echo "UP_TO_DATE: filebrowser $tag"; exit 0; fi
+# never downgrade unattended (the newest stable release past the cooldown can be older than a hand install)
+if [[ -z $PIN && -n $old && -x $old/filebrowser ]] &&
+  [[ $(printf '%s\n%s\n' "$(vnum "$tag")" "$(vnum "${old##*/}")" | sort -V | tail -n 1) == "$(vnum "${old##*/}")" ]]; then
+  echo "UP_TO_DATE: filebrowser ${old##*/} (newer than $tag)"; exit 0
+fi
 
 # Download into a temporary directory first: openSUSE's AppArmor profile for curl refuses writes under /opt.
 work=$(mktemp -d) || fail "mktemp"
 trap 'rm -rf "$work"' EXIT
 curl -fsSL --proto '=https' -o "$work/filebrowser" "$url" || fail "download $asset"
 echo "$digest  $work/filebrowser" | sha256sum -c --quiet - || fail "digest mismatch"
+chmod 0755 "$work/filebrowser"
+"$work/filebrowser" version >/dev/null 2>&1 || fail "$tag does not run"
+
+[[ -x $GATE ]] || fail "$GATE missing"
+verdict=$("$GATE" "$work/filebrowser" ${old:+"$old/filebrowser"} --config /etc/topgrade/osv-scanner.toml 2>&1); gate_rc=$?
+verdict=$(tail -n 1 <<<"$verdict")
+case $gate_rc in
+  0) [[ $verdict == WARN:* ]] && echo "WARN: filebrowser $tag: ${verdict#WARN: }" ;;
+  3) echo "HELD: filebrowser $tag kept back, ${old##*/} stays: ${verdict#HELD: }"; exit 1 ;;
+  *) fail "filebrowser $tag audit: ${verdict#FAILED: }" ;;
+esac
+
 mkdir -p "$RELEASES/$tag.new" && install -o root -g root -m 0755 "$work/filebrowser" "$RELEASES/$tag.new/filebrowser" || fail "install"
-"$RELEASES/$tag.new/filebrowser" version >/dev/null 2>&1 || { rm -rf "$RELEASES/$tag.new"; fail "$tag does not run"; }
-rm -rf "$RELEASES/$tag" && mv "$RELEASES/$tag.new" "$RELEASES/$tag"
+rm -rf "${RELEASES:?}/$tag" && mv "$RELEASES/$tag.new" "$RELEASES/$tag"
+
+enabled=false
+systemctl is-enabled --quiet "$UNIT" 2>/dev/null && enabled=true
+if $enabled && [[ -n $old ]]; then
+  # a consistent copy of the database: the unit is stopped while it is saved
+  systemctl stop "$UNIT"
+  if ! "$SNAP" save filebrowser "$CONF" "$STATE" >/dev/null 2>&1; then
+    systemctl start "$UNIT"; fail "could not save the filebrowser config and state; ${old##*/} stays"
+  fi
+fi
 ln -sfn "$RELEASES/$tag" "$CURRENT.new" && mv -T "$CURRENT.new" "$CURRENT"
 
-if systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
+if $enabled; then
   systemctl restart "$UNIT"
   if ! healthy; then
-    if [[ -n $old ]]; then ln -sfn "$old" "$CURRENT.new" && mv -T "$CURRENT.new" "$CURRENT"; systemctl restart "$UNIT"; fi
-    fail "$tag not healthy, rolled back to ${old##*/}"
+    if [[ -n $old ]]; then
+      systemctl stop "$UNIT"
+      ln -sfn "$old" "$CURRENT.new" && mv -T "$CURRENT.new" "$CURRENT"
+      "$SNAP" restore filebrowser >/dev/null 2>&1 || restore_note=" (state restore failed)"
+      systemctl start "$UNIT"
+      if healthy; then echo "ROLLED_BACK: filebrowser $tag not healthy, ${old##*/} and its state are back${restore_note:-}"
+      else echo "FAILED: filebrowser $tag not healthy, and ${old##*/} is not either after the rollback${restore_note:-}"; fi
+      exit 1
+    fi
+    fail "$tag not healthy"
   fi
 fi
 ls -1dt "$RELEASES"/v* 2>/dev/null | grep -vx "$(readlink "$CURRENT")" | tail -n +$((KEEP + 1)) | xargs -r rm -rf
-if [[ -z $old ]]; then echo "INSTALLED: $tag"; else echo "CHANGED: ${old##*/} -> $tag"; fi
+if [[ -z $old ]]; then echo "INSTALLED: filebrowser $tag"; else echo "CHANGED: filebrowser ${old##*/} -> $tag"; fi

@@ -1,0 +1,8 @@
+# {{ ansible_managed }}
+# Accepted osv-scanner findings for the release-binary gate (osv-binary-gate), role variable topgrade_nightly_osv_ignored
+{% for v in topgrade_nightly_osv_ignored %}
+
+[[IgnoredVulns]]
+id = {{ v.id | to_json }}
+reason = {{ v.reason | to_json }}
+{% endfor %}
