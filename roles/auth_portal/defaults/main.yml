@@ -1,0 +1,31 @@
+---
+# auth_portal: Authelia (upstream release, sha256 from the release's checksums file, newest past the cooldown) as a
+# single sign-on portal in front of web apps that listen on loopback, served by the distribution's Caddy.
+# Two ways in, both through the same Caddy handlers:
+# - tunnel (always): plain HTTP on 127.0.0.1:auth_portal_tunnel_port only. A tunnel client on this host (cloudflared)
+#   carries the requests and terminates TLS; Caddy trusts X-Forwarded-* from loopback only.
+# - direct (auth_portal_direct: true): Caddy also serves HTTPS on :443 with Let's Encrypt over TLS-ALPN-01 and opens
+#   443/tcp in firewalld zone auth_portal_firewalld_zone. Port 443 must then reach this host from the internet
+#   (router forward) and the hostnames must resolve to it (DNS only, not proxied), or the certificate fails.
+# Sessions live in Authelia's memory (no Redis/Valkey): a restart of Authelia asks for a new login.
+# Users: created once with a random password (root-only file auth_portal_conf_dir/initial-password-<user>); later
+# changes in the portal (password, TOTP, passkeys) stay, Ansible never rewrites an existing user.
+auth_portal_cookie_domain: ""        # parent domain of the portal and of every app host
+auth_portal_cookie_name: authelia_session
+auth_portal_host: ""                  # portal hostname under auth_portal_cookie_domain
+# Apps: host, upstream (host:port on loopback), subject (Authelia subject, e.g. user:alice or group:admins), policy
+auth_portal_apps: []
+auth_portal_users: []                 # - { name: alice, displayname: Alice, email: alice@example.org, groups: [admins] }
+auth_portal_port: 9959                # Authelia on 127.0.0.1
+auth_portal_tunnel_port: 8480         # Caddy plain HTTP on 127.0.0.1 for the tunnel
+auth_portal_direct: false
+auth_portal_firewalld_zone: public
+auth_portal_acme_email: ""
+auth_portal_inactivity: 1d
+auth_portal_expiration: 7d
+auth_portal_remember_me: 1M
+auth_portal_root: /opt/authelia
+auth_portal_conf_dir: /etc/authelia
+auth_portal_state_dir: /var/lib/authelia
+auth_portal_cooldown_hours: 24
+auth_portal_post_hook: true

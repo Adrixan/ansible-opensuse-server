@@ -1,0 +1,73 @@
+# {{ ansible_managed }}
+# Caddy (role auth_portal): every app host only after Authelia says yes; the portal itself is open.
+# Tunnel: plain HTTP on 127.0.0.1:{{ auth_portal_tunnel_port }} (TLS ends at the tunnel's edge).
+{% if auth_portal_direct | bool %}
+# Direct: HTTPS on :443 with Let's Encrypt (TLS-ALPN-01); port 443 must reach this host, names must resolve to it.
+{% endif %}
+{
+	admin localhost:2019
+{% if auth_portal_direct | bool %}
+	auto_https disable_redirects
+{% if auth_portal_acme_email %}
+	email {{ auth_portal_acme_email }}
+{% endif %}
+{% else %}
+	auto_https off
+{% endif %}
+	servers {
+		trusted_proxies static 127.0.0.1/32 ::1/128
+	}
+	log {
+		output stderr
+		format json
+		level WARN
+	}
+}
+
+(hardening) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+}
+
+(portal) {
+	import hardening
+	reverse_proxy 127.0.0.1:{{ auth_portal_port }}
+}
+
+(protected) {
+	import hardening
+	forward_auth 127.0.0.1:{{ auth_portal_port }} {
+		uri /api/authz/forward-auth
+		copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+	}
+	reverse_proxy {args[0]}
+}
+
+http://{{ auth_portal_host }}:{{ auth_portal_tunnel_port }} {
+	bind 127.0.0.1
+	import portal
+}
+{% for app in auth_portal_apps %}
+
+http://{{ app.host }}:{{ auth_portal_tunnel_port }} {
+	bind 127.0.0.1
+	import protected {{ app.upstream }}
+}
+{% endfor %}
+{% if auth_portal_direct | bool %}
+
+https://{{ auth_portal_host }} {
+	import portal
+}
+{% for app in auth_portal_apps %}
+
+https://{{ app.host }} {
+	import protected {{ app.upstream }}
+}
+{% endfor %}
+{% endif %}

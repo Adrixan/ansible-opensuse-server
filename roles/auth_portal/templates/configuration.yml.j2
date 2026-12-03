@@ -1,0 +1,49 @@
+# {{ ansible_managed }}
+# Authelia (role auth_portal): portal {{ auth_portal_host }}, apps behind Caddy's forward_auth.
+theme: auto
+server:
+  address: 'tcp://127.0.0.1:{{ auth_portal_port }}/'
+log:
+  level: warn
+totp:
+  issuer: '{{ auth_portal_host }}'
+webauthn:
+  disable: false
+  display_name: '{{ auth_portal_host }}'
+authentication_backend:
+  refresh_interval: 5m
+  password_reset:
+    disable: true
+  password_change:
+    disable: false
+  file:
+    path: {{ auth_portal_state_dir }}/users.yml
+    watch: false
+access_control:
+  default_policy: deny
+  rules:
+{% for app in auth_portal_apps %}
+    - domain: '{{ app.host }}'
+      subject: '{{ app.subject }}'
+      policy: {{ app.policy | default('two_factor') }}
+{% endfor %}
+session:
+  name: {{ auth_portal_cookie_name }}
+  same_site: lax
+  inactivity: {{ auth_portal_inactivity }}
+  expiration: {{ auth_portal_expiration }}
+  remember_me: {{ auth_portal_remember_me }}
+  cookies:
+    - domain: '{{ auth_portal_cookie_domain }}'
+      authelia_url: 'https://{{ auth_portal_host }}'
+regulation:
+  max_retries: 5
+  find_time: 10m
+  ban_time: 30m
+storage:
+  local:
+    path: {{ auth_portal_state_dir }}/db.sqlite3
+notifier:
+  disable_startup_check: true
+  filesystem:
+    filename: {{ auth_portal_state_dir }}/notification.txt

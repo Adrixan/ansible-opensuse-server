@@ -1,0 +1,227 @@
+---
+# auth_portal: Authelia behind the distribution's Caddy (see defaults/main.yml for the two ways in).
+# Removal by hand: systemctl disable --now authelia caddy; rm -rf /opt/authelia /etc/authelia /var/lib/authelia
+# /etc/systemd/system/authelia.service /etc/topgrade/post.d/72-authelia /usr/local/sbin/authelia-update.
+- name: Check the portal settings
+  ansible.builtin.assert:
+    that:
+      - auth_portal_cookie_domain | length > 0
+      - auth_portal_host is match('^([a-z0-9-]+\.)*' ~ (auth_portal_cookie_domain | regex_escape) ~ '$')
+      - auth_portal_apps | map(attribute='host') | select('match', '^([a-z0-9-]+\.)*' ~ (auth_portal_cookie_domain | regex_escape) ~ '$') | list | length == auth_portal_apps | length
+      - auth_portal_users | length > 0
+    fail_msg: auth_portal needs a cookie domain, a portal host and app hosts under it, and at least one user
+
+- name: Install Caddy
+  community.general.zypper:
+    name: caddy
+    state: present
+
+- name: Create the authelia system user
+  ansible.builtin.user:
+    name: authelia
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ auth_portal_state_dir }}"
+    create_home: false
+
+- name: Create the Authelia directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ auth_portal_root }}", owner: root, group: root, mode: '0755' }
+    - { path: "{{ auth_portal_root }}/releases", owner: root, group: root, mode: '0755' }
+    - { path: "{{ auth_portal_conf_dir }}", owner: root, group: authelia, mode: '0750' }
+    - { path: "{{ auth_portal_conf_dir }}/secrets", owner: root, group: authelia, mode: '0750' }
+    - { path: "{{ auth_portal_state_dir }}", owner: authelia, group: authelia, mode: '0700' }
+
+- name: Install the release cooldown helper (shared with topgrade_nightly)
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown"
+    dest: /usr/local/libexec/release-past-cooldown
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install authelia-update
+  ansible.builtin.copy:
+    src: authelia-update
+    dest: /usr/local/sbin/authelia-update
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install or update Authelia (newest release past the cooldown, checksum verified)
+  ansible.builtin.command: /usr/local/sbin/authelia-update
+  environment:
+    AUTHELIA_ROOT: "{{ auth_portal_root }}"
+    AUTHELIA_CONF: "{{ auth_portal_conf_dir }}"
+    AUTHELIA_PORT: "{{ auth_portal_port }}"
+    AUTHELIA_COOLDOWN_HOURS: "{{ auth_portal_cooldown_hours }}"
+  register: auth_portal_update
+  changed_when: auth_portal_update.stdout_lines[-1] is not match('UP_TO_DATE')
+  failed_when: auth_portal_update.rc != 0 or auth_portal_update.stdout_lines[-1] is match('FAILED')
+  when: not ansible_check_mode
+
+- name: Generate the Authelia secrets on the host (once; they never leave it)
+  ansible.builtin.shell: |
+    set -eu
+    umask 027
+    for s in jwt session storage; do
+      f={{ auth_portal_conf_dir }}/secrets/$s
+      if [ ! -s "$f" ]; then
+        head -c 48 /dev/urandom | base64 -w0 > "$f"
+        chgrp authelia "$f"
+        echo "$s"
+      fi
+    done
+  register: auth_portal_secrets
+  changed_when: auth_portal_secrets.stdout | length > 0
+  notify: Restart authelia
+  when: not ansible_check_mode
+
+- name: Write the Authelia environment (secret file paths)
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ auth_portal_conf_dir }}/env"
+    owner: root
+    group: authelia
+    mode: '0640'
+  notify: Restart authelia
+
+- name: Write the Authelia configuration
+  ansible.builtin.template:
+    src: configuration.yml.j2
+    dest: "{{ auth_portal_conf_dir }}/configuration.yml"
+    owner: root
+    group: authelia
+    mode: '0640'
+  notify: Restart authelia
+
+# Users: created once; the portal owns them afterwards (password change, TOTP, passkeys).
+- name: Read the user database
+  ansible.builtin.slurp:
+    src: "{{ auth_portal_state_dir }}/users.yml"
+  register: auth_portal_users_raw
+  failed_when: false
+
+- name: Find users that do not exist yet
+  ansible.builtin.set_fact:
+    auth_portal_users_existing: "{{ ((auth_portal_users_raw.content | default('') | b64decode | from_yaml) or {}).get('users') or {} }}"
+
+- name: Generate a random password and its argon2id hash for each new user
+  ansible.builtin.command: >-
+    {{ auth_portal_root }}/current/authelia crypto hash generate argon2
+    --random --random.length 32 --random.charset alphanumeric
+  loop: "{{ auth_portal_users | rejectattr('name', 'in', auth_portal_users_existing.keys() | list) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: auth_portal_new_users
+  changed_when: true
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Keep each new user's initial password root-only on the host
+  ansible.builtin.copy:
+    dest: "{{ auth_portal_conf_dir }}/initial-password-{{ item.item.name }}"
+    content: "{{ item.stdout | regex_search('Random Password: (\\S+)', '\\1') | first }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+  loop: "{{ auth_portal_new_users.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Build the new user entries
+  ansible.builtin.set_fact:
+    auth_portal_users_added: >-
+      {{ auth_portal_users_added | default({}) | combine({item.item.name:
+         {'disabled': false,
+          'displayname': item.item.displayname | default(item.item.name),
+          'password': item.stdout | regex_search('Digest: (\S+)', '\1') | first,
+          'groups': item.item.groups | default([])}
+         | combine({'email': item.item.email} if item.item.email is defined else {})}) }}
+  loop: "{{ auth_portal_new_users.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Add the new users to the user database
+  ansible.builtin.copy:
+    dest: "{{ auth_portal_state_dir }}/users.yml"
+    content: "{{ {'users': auth_portal_users_existing | combine(auth_portal_users_added)} | to_nice_yaml(indent=2) }}"
+    owner: authelia
+    group: authelia
+    mode: '0600'
+  no_log: true
+  notify: Restart authelia
+  when: not ansible_check_mode and (auth_portal_users_added | default({}) | length > 0)
+
+- name: Install the authelia unit
+  ansible.builtin.template:
+    src: authelia.service.j2
+    dest: /etc/systemd/system/authelia.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart authelia
+
+- name: Write the Caddyfile
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: /etc/caddy/Caddyfile
+    owner: root
+    group: caddy
+    mode: '0640'
+    validate: caddy validate --adapter caddyfile --config %s
+  notify: Reload caddy
+
+- name: Open or close HTTPS for direct access in firewalld
+  ansible.posix.firewalld:
+    service: https
+    zone: "{{ auth_portal_firewalld_zone }}"
+    permanent: true
+    immediate: true
+    state: "{{ 'enabled' if auth_portal_direct | bool else 'disabled' }}"
+
+- name: Enable and start Authelia and Caddy
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: [authelia.service, caddy.service]
+  when: not ansible_check_mode
+
+- name: Apply pending restarts before the health check
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for Authelia
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ auth_portal_port }}/api/health"
+  register: auth_portal_health
+  until: auth_portal_health.status == 200
+  retries: 20
+  delay: 3
+  when: not ansible_check_mode
+
+- name: Install the nightly update hook
+  ansible.builtin.copy:
+    dest: /etc/topgrade/post.d/72-authelia
+    owner: root
+    group: root
+    mode: '0755'
+    content: |
+      #!/bin/sh
+      # Managed by Ansible (role auth_portal), changes are overwritten
+      # topgrade-nightly post hook (role auth_portal): update Authelia past the cooldown.
+      export AUTHELIA_ROOT={{ auth_portal_root }} AUTHELIA_CONF={{ auth_portal_conf_dir }}
+      export AUTHELIA_PORT={{ auth_portal_port }} AUTHELIA_COOLDOWN_HOURS={{ auth_portal_cooldown_hours }}
+      exec /usr/local/sbin/authelia-update
+  when: auth_portal_post_hook | bool

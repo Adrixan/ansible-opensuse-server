@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Install or update Authelia (role auth_portal; also the topgrade-nightly post hook 72-authelia).
+# Target: the newest GitHub release past the cooldown. The tarball is checked against the release's
+# checksums.sha256, the new binary must accept the live configuration (validate-config), then the link
+# CURRENT moves, the unit restarts and must report healthy; otherwise the link goes back.
+# Last line: UP_TO_DATE, CHANGED, INSTALLED or FAILED with a reason (the nightly report reads it).
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+readonly ROOT=${AUTHELIA_ROOT:-/opt/authelia}
+readonly RELEASES=$ROOT/releases CURRENT=$ROOT/current
+readonly CONF=${AUTHELIA_CONF:-/etc/authelia}
+readonly PORT=${AUTHELIA_PORT:-9959}
+readonly COOLDOWN_HOURS=${AUTHELIA_COOLDOWN_HOURS:-24}
+readonly HELPER=/usr/local/libexec/release-past-cooldown
+readonly UNIT=authelia.service KEEP=2
+
+fail() { echo "FAILED: $*"; exit 1; }
+healthy() {
+  local i
+  for i in $(seq 1 30); do
+    curl -fsS -o /dev/null --max-time 3 "http://127.0.0.1:$PORT/api/health" && return 0
+    sleep 2
+  done
+  return 1
+}
+
+case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) fail "unsupported architecture $(uname -m)" ;; esac
+tag=$("$HELPER" github authelia/authelia "$COOLDOWN_HOURS") || fail "no release past the cooldown"
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unexpected tag '$tag'"
+old=$(readlink "$CURRENT" 2>/dev/null || true)
+if [[ $old == "$RELEASES/$tag" && -x $old/authelia ]]; then echo "UP_TO_DATE: $tag"; exit 0; fi
+
+work=$(mktemp -d) || fail "mktemp"
+trap 'rm -rf "$work"' EXIT
+name=authelia-$tag-linux-$arch.tar.gz
+base=https://github.com/authelia/authelia/releases/download/$tag
+curl -fsSL --proto '=https' -o "$work/$name" "$base/$name" || fail "download $name"
+curl -fsSL --proto '=https' -o "$work/checksums.sha256" "$base/checksums.sha256" || fail "download checksums"
+(cd "$work" && grep -E "  $name\$" checksums.sha256 | sha256sum -c --quiet -) || fail "checksum mismatch for $name"
+mkdir -p "$RELEASES/$tag.new" && tar -xzf "$work/$name" -C "$RELEASES/$tag.new" authelia || fail "unpack"
+chown -R root:root "$RELEASES/$tag.new" && chmod 0755 "$RELEASES/$tag.new/authelia"
+rm -rf "$RELEASES/$tag" && mv "$RELEASES/$tag.new" "$RELEASES/$tag"
+
+if [[ -f $CONF/configuration.yml ]]; then
+  ( set -a; . "$CONF/env"; set +a
+    "$RELEASES/$tag/authelia" validate-config --config "$CONF/configuration.yml" >/dev/null ) \
+    || { rm -rf "${RELEASES:?}/$tag"; fail "$tag rejects the configuration"; }
+fi
+ln -sfn "$RELEASES/$tag" "$CURRENT.new" && mv -T "$CURRENT.new" "$CURRENT"
+
+if systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
+  systemctl restart "$UNIT"
+  if ! healthy; then
+    if [[ -n $old ]]; then ln -sfn "$old" "$CURRENT.new" && mv -T "$CURRENT.new" "$CURRENT"; systemctl restart "$UNIT"; fi
+    fail "$tag not healthy, rolled back to ${old##*/}"
+  fi
+fi
+# keep the active release and the newest KEEP others
+ls -1dt "$RELEASES"/v* 2>/dev/null | grep -vx "$(readlink "$CURRENT")" | tail -n +$((KEEP + 1)) | xargs -r rm -rf
+if [[ -z $old ]]; then echo "INSTALLED: $tag"; else echo "CHANGED: ${old##*/} -> $tag"; fi
