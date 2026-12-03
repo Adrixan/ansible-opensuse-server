@@ -1,0 +1,62 @@
+# {{ ansible_managed }}
+# FileBrowser Quantum (role filebrowser): one source, login only through the trusted proxy header.
+server:
+  disableUpdateCheck: true
+  cacheDir: {{ filebrowser_state_dir }}/cache
+  cacheDirCleanup: true
+  cacheDirMaxSizeMB: 2048
+  logging:
+    - levels: "warning|error"
+      apiLevels: "error"
+      output: stdout
+  filesystem:
+    createFilePermission: "644"
+    createDirectoryPermission: "755"
+  database:
+    path: {{ filebrowser_state_dir }}/filebrowser.sqlite
+  sources:
+    - path: "{{ filebrowser_source }}"
+      name: "{{ filebrowser_source_name }}"
+      config:
+        defaultEnabled: true
+        defaultUserScope: "/"
+        rules:
+          - ignoreHidden: true
+          - folderStartsWith: "."
+          - fileStartsWith: "."
+          - folderName: "node_modules"
+            viewable: true
+        defaultPermissions:
+          view: true
+          download: true
+          modify: true
+          delete: true
+          create: true
+http:
+  listen: 127.0.0.1
+  port: {{ filebrowser_port }}
+  baseURL: "/"
+  trustProxyHeaders: true
+  trustedProxies: ["127.0.0.1/32", "::1/128"]
+auth:
+  methods:
+    password:
+      enabled: false
+    proxy:
+      enabled: true
+      header: "{{ filebrowser_proxy_header }}"
+{% if filebrowser_logout_url %}
+      logoutRedirectUrl: "{{ filebrowser_logout_url }}"
+{% endif %}
+userDefaults:
+  listing:
+    showHidden: false
+  ui:
+    darkMode: true
+    themeColor: "#4ade80"
+  account:
+    loginMethod: "proxy"
+    permissions:
+      api: false
+      admin: false
+      share: false

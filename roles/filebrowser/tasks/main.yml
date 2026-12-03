@@ -1,0 +1,107 @@
+---
+# filebrowser: FileBrowser Quantum behind a single sign-on proxy (see defaults/main.yml).
+# Removal by hand: systemctl disable --now filebrowser; rm -rf /opt/filebrowser /etc/filebrowser
+# /var/lib/filebrowser /etc/systemd/system/filebrowser.service /etc/topgrade/post.d/73-filebrowser
+# /usr/local/sbin/filebrowser-update.
+- name: Check the file manager settings
+  ansible.builtin.assert:
+    that:
+      - filebrowser_user | length > 0
+      - filebrowser_source is match('^/')
+    fail_msg: filebrowser needs filebrowser_user and an absolute filebrowser_source
+
+- name: Create the program and configuration directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ filebrowser_root }}", group: root, mode: '0755' }
+    - { path: "{{ filebrowser_root }}/releases", group: root, mode: '0755' }
+    - { path: "{{ filebrowser_conf_dir }}", group: "{{ filebrowser_group }}", mode: '0750' }
+
+- name: Install filebrowser-update
+  ansible.builtin.copy:
+    src: filebrowser-update
+    dest: /usr/local/sbin/filebrowser-update
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install or update FileBrowser Quantum (newest stable release past the cooldown, digest verified)
+  ansible.builtin.command: /usr/local/sbin/filebrowser-update
+  environment:
+    FILEBROWSER_ROOT: "{{ filebrowser_root }}"
+    FILEBROWSER_PORT: "{{ filebrowser_port }}"
+    FILEBROWSER_COOLDOWN_HOURS: "{{ filebrowser_cooldown_hours }}"
+  register: filebrowser_update
+  changed_when: filebrowser_update.stdout_lines[-1] is not match('UP_TO_DATE')
+  failed_when: filebrowser_update.rc != 0 or filebrowser_update.stdout_lines[-1] is match('FAILED')
+  when: not ansible_check_mode
+
+- name: Write the configuration
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ filebrowser_conf_dir }}/config.yaml"
+    owner: root
+    group: "{{ filebrowser_group }}"
+    mode: '0640'
+  notify: Restart filebrowser
+
+- name: Find the top-level dot entries of the source
+  ansible.builtin.find:
+    paths: "{{ filebrowser_source }}"
+    patterns: '.*'
+    use_regex: false
+    hidden: true
+    file_type: any
+    recurse: false
+  register: filebrowser_dot_entries
+
+- name: Install the filebrowser unit
+  ansible.builtin.template:
+    src: filebrowser.service.j2
+    dest: /etc/systemd/system/filebrowser.service
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    filebrowser_inaccessible: "{{ (filebrowser_dot_entries.files | map(attribute='path') | sort | list) + filebrowser_inaccessible_extra }}"
+  notify: Restart filebrowser
+
+- name: Enable and start filebrowser
+  ansible.builtin.systemd_service:
+    name: filebrowser.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not ansible_check_mode
+
+- name: Apply pending restarts before the health check
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for FileBrowser
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ filebrowser_port }}/health"
+  register: filebrowser_health
+  until: filebrowser_health.status == 200
+  retries: 30
+  delay: 3
+  when: not ansible_check_mode
+
+- name: Install the nightly update hook
+  ansible.builtin.copy:
+    dest: /etc/topgrade/post.d/73-filebrowser
+    owner: root
+    group: root
+    mode: '0755'
+    content: |
+      #!/bin/sh
+      # Managed by Ansible (role filebrowser), changes are overwritten
+      # topgrade-nightly post hook (role filebrowser): update FileBrowser Quantum past the cooldown.
+      export FILEBROWSER_ROOT={{ filebrowser_root }} FILEBROWSER_PORT={{ filebrowser_port }}
+      export FILEBROWSER_COOLDOWN_HOURS={{ filebrowser_cooldown_hours }}
+      exec /usr/local/sbin/filebrowser-update
+  when: filebrowser_post_hook | bool

@@ -1,0 +1,60 @@
+# {{ ansible_managed }}
+# FileBrowser Quantum on 127.0.0.1:{{ filebrowser_port }} only, behind the single sign-on proxy (header
+# {{ filebrowser_proxy_header }}). It acts as {{ filebrowser_user }} on {{ filebrowser_source }}; top-level dot entries there are
+# inaccessible to it.
+[Unit]
+Description=FileBrowser Quantum web file manager (127.0.0.1:{{ filebrowser_port }})
+Documentation=https://github.com/gtsteffaniak/filebrowser
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ filebrowser_user }}
+Group={{ filebrowser_group }}
+UMask=0022
+Environment=FILEBROWSER_CONFIG={{ filebrowser_conf_dir }}/config.yaml
+Environment=HOME={{ filebrowser_state_dir }}
+ExecStart={{ filebrowser_root }}/current/filebrowser -c {{ filebrowser_conf_dir }}/config.yaml
+WorkingDirectory={{ filebrowser_state_dir }}
+StateDirectory={{ filebrowser_state_dir | basename }}
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=15
+MemoryMax={{ filebrowser_memory_max }}
+CPUQuota={{ filebrowser_cpu_quota }}
+Nice=10
+IOSchedulingClass=idle
+
+# Sandbox: read-only system; /home is an empty tmpfs with only the source bound in, minus its dot entries
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths={{ filebrowser_source }}
+{% for p in filebrowser_inaccessible %}
+InaccessiblePaths=-{{ p }}
+{% endfor %}
+InaccessiblePaths=-/run/user
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

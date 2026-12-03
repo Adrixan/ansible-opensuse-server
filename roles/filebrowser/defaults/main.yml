@@ -1,0 +1,25 @@
+---
+# filebrowser: FileBrowser Quantum (github.com/gtsteffaniak/filebrowser, Apache-2.0; the original
+# filebrowser/filebrowser is archived since 2026-07) as a web file manager on 127.0.0.1 only, logged in by a
+# trusted header from the single sign-on proxy in front (role auth_portal: Caddy forward_auth to Authelia copies
+# Remote-User). Without such a proxy anyone who reaches the port is that user: never publish the port.
+# Binary: the newest "-stable" release past the cooldown, sha256 from GitHub's asset digest; updates by
+# /usr/local/sbin/filebrowser-update (this role and the topgrade-nightly post hook 73-filebrowser), rollback on a
+# failed health check.
+filebrowser_user: ""                  # account the service runs as and whose files it manages (required)
+filebrowser_group: "{{ filebrowser_user }}"
+filebrowser_source: ""                # folder shown, e.g. the user's home (required)
+filebrowser_source_name: Home
+filebrowser_port: 18090
+filebrowser_proxy_header: Remote-User
+filebrowser_logout_url: ""            # e.g. the portal's logout page
+# Top-level dot entries of filebrowser_source (keys, mail, browser profiles, app configs) are made inaccessible
+# to the service by systemd, looked up on every run; extra absolute paths go here.
+filebrowser_inaccessible_extra: []
+filebrowser_root: /opt/filebrowser
+filebrowser_conf_dir: /etc/filebrowser
+filebrowser_state_dir: /var/lib/filebrowser
+filebrowser_cooldown_hours: 24
+filebrowser_memory_max: 1G
+filebrowser_cpu_quota: 50%
+filebrowser_post_hook: true
