@@ -279,3 +279,9 @@
         name: auth_portal
       when: enable_auth_portal | default(false) | bool
       tags: [auth_portal]
+
+    - name: Include filebrowser role
+      ansible.builtin.include_role:
+        name: filebrowser
+      when: enable_filebrowser | default(false) | bool
+      tags: [filebrowser]

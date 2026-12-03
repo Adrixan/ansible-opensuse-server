@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Install or update FileBrowser Quantum (role filebrowser; also the topgrade-nightly post hook 73-filebrowser).
+# Target: the newest release whose tag ends in "-stable" (the project also publishes "-beta" releases that are not
+# marked as pre-releases), published before the cooldown. The binary is checked against the sha256 digest GitHub
+# records for the release asset, must print its version, then the link CURRENT moves, the unit restarts and must
+# answer on 127.0.0.1; otherwise the link goes back.
+# Last line: UP_TO_DATE, CHANGED, INSTALLED or FAILED with a reason (the nightly report reads it).
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+readonly ROOT=${FILEBROWSER_ROOT:-/opt/filebrowser}
+readonly RELEASES=$ROOT/releases CURRENT=$ROOT/current
+readonly PORT=${FILEBROWSER_PORT:-18090}
+readonly COOLDOWN_HOURS=${FILEBROWSER_COOLDOWN_HOURS:-24}
+readonly REPO=gtsteffaniak/filebrowser UNIT=filebrowser.service KEEP=2
+
+fail() { echo "FAILED: $*"; exit 1; }
+healthy() {
+  local i
+  for i in $(seq 1 45); do
+    curl -fsS -o /dev/null --max-time 3 "http://127.0.0.1:$PORT/health" && return 0
+    sleep 2
+  done
+  return 1
+}
+
+case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) fail "unsupported architecture $(uname -m)" ;; esac
+asset=linux-$arch-filebrowser
+read -r tag url digest < <(curl -fsSL --proto '=https' "https://api.github.com/repos/$REPO/releases?per_page=50" | python3 -I -c '
+import json, sys, time, calendar
+cutoff = time.time() - float(sys.argv[1]) * 3600
+for r in json.load(sys.stdin):
+    if r["draft"] or r["prerelease"] or not r["tag_name"].endswith("-stable"):
+        continue
+    if calendar.timegm(time.strptime(r["published_at"], "%Y-%m-%dT%H:%M:%SZ")) > cutoff:
+        continue
+    for a in r["assets"]:
+        if a["name"] == sys.argv[2] and (a.get("digest") or "").startswith("sha256:"):
+            print(r["tag_name"], a["browser_download_url"], a["digest"][7:])
+            sys.exit(0)
+sys.exit(1)' "$COOLDOWN_HOURS" "$asset") || fail "no stable release past the cooldown with a $asset digest"
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-stable$ && $digest =~ ^[0-9a-f]{64}$ ]] || fail "unexpected release data"
+old=$(readlink "$CURRENT" 2>/dev/null || true)
+if [[ $old == "$RELEASES/$tag" && -x $old/filebrowser ]]; then echo "UP_TO_DATE: $tag"; exit 0; fi
+
+# Download into a temporary directory first: openSUSE's AppArmor profile for curl refuses writes under /opt.
+work=$(mktemp -d) || fail "mktemp"
+trap 'rm -rf "$work"' EXIT
+curl -fsSL --proto '=https' -o "$work/filebrowser" "$url" || fail "download $asset"
+echo "$digest  $work/filebrowser" | sha256sum -c --quiet - || fail "digest mismatch"
+mkdir -p "$RELEASES/$tag.new" && install -o root -g root -m 0755 "$work/filebrowser" "$RELEASES/$tag.new/filebrowser" || fail "install"
+"$RELEASES/$tag.new/filebrowser" version >/dev/null 2>&1 || { rm -rf "$RELEASES/$tag.new"; fail "$tag does not run"; }
+rm -rf "$RELEASES/$tag" && mv "$RELEASES/$tag.new" "$RELEASES/$tag"
+ln -sfn "$RELEASES/$tag" "$CURRENT.new" && mv -T "$CURRENT.new" "$CURRENT"
+
+if systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
+  systemctl restart "$UNIT"
+  if ! healthy; then
+    if [[ -n $old ]]; then ln -sfn "$old" "$CURRENT.new" && mv -T "$CURRENT.new" "$CURRENT"; systemctl restart "$UNIT"; fi
+    fail "$tag not healthy, rolled back to ${old##*/}"
+  fi
+fi
+ls -1dt "$RELEASES"/v* 2>/dev/null | grep -vx "$(readlink "$CURRENT")" | tail -n +$((KEEP + 1)) | xargs -r rm -rf
+if [[ -z $old ]]; then echo "INSTALLED: $tag"; else echo "CHANGED: ${old##*/} -> $tag"; fi
