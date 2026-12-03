@@ -12,6 +12,7 @@ umask 022
 readonly ROOT=${FILEBROWSER_ROOT:-/opt/filebrowser}
 readonly RELEASES=$ROOT/releases CURRENT=$ROOT/current
 readonly PORT=${FILEBROWSER_PORT:-18090}
+readonly BASE=${FILEBROWSER_BASE_URL:-/}
 readonly COOLDOWN_HOURS=${FILEBROWSER_COOLDOWN_HOURS:-24}
 readonly REPO=gtsteffaniak/filebrowser UNIT=filebrowser.service KEEP=2
 
@@ -19,7 +20,7 @@ fail() { echo "FAILED: $*"; exit 1; }
 healthy() {
   local i
   for i in $(seq 1 45); do
-    curl -fsS -o /dev/null --max-time 3 "http://127.0.0.1:$PORT/health" && return 0
+    curl -fsS -o /dev/null --max-time 3 "http://127.0.0.1:$PORT${BASE%/}/health" && return 0
     sleep 2
   done
   return 1

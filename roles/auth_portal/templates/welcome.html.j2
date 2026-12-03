@@ -1,0 +1,59 @@
+<!doctype html>
+<!-- {{ ansible_managed }} (role auth_portal): welcome page, rendered per request by Caddy's templates (signed-in user). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{ auth_portal_title }}</title>
+<style>
+:root {
+  --void: #121212; --slate: #1e1e1e; --text: #e0e0e0; --muted: #a3a3a3;
+  --fern: #4ade80; --mint: #a7f3d0; --line: rgba(167, 243, 208, 0.18);
+  --head: "Space Grotesk", "Chakra Petch", "Inter", system-ui, sans-serif;
+  --body: "Inter", "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--void); color: var(--text); font: 16px/1.5 var(--body); }
+body { min-height: 100vh; display: flex; flex-direction: column; }
+main { width: min(64rem, 100% - 2rem); margin: 0 auto; padding: 3rem 0 2rem; flex: 1; }
+h1 { font: 600 clamp(1.8rem, 4vw, 2.6rem)/1.15 var(--head); margin: 0 0 .4rem; letter-spacing: -.01em; }
+h1 span { color: var(--fern); }
+.lead { color: var(--muted); margin: 0 0 2.5rem; }
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); }
+a.tile { display: flex; flex-direction: column; gap: .35rem; height: 100%; padding: 1.25rem 1.3rem; border-radius: 14px;
+  background: linear-gradient(160deg, rgba(74, 222, 128, .07), rgba(30, 30, 30, .9) 45%); border: 1px solid var(--line);
+  color: var(--text); text-decoration: none; transition: border-color .15s, transform .15s; }
+a.tile:hover { border-color: var(--fern); transform: translateY(-2px); }
+a.tile:focus-visible { outline: 3px solid var(--fern); outline-offset: 3px; }
+.mark { width: 2.4rem; height: 2.4rem; border-radius: 10px; display: grid; place-items: center; margin-bottom: .4rem;
+  background: rgba(74, 222, 128, .12); color: var(--fern); font: 600 1.15rem var(--head); }
+.name { font: 600 1.15rem var(--head); }
+.desc { color: var(--muted); font-size: .92rem; }
+footer { width: min(64rem, 100% - 2rem); margin: 0 auto; padding: 1.2rem 0 2rem; border-top: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; color: var(--muted); font-size: .9rem; }
+footer a { color: var(--mint); }
+@media (prefers-reduced-motion: reduce) { a.tile { transition: none; } a.tile:hover { transform: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{ auth_portal_title }} <span>·</span></h1>
+  <p class="lead">Welcome{% raw %}{{ with .Req.Header.Get "Remote-Name" }}, {{ html . }}{{ end }}{% endraw %}. Everything below runs on this machine and shares one login.</p>
+  <ul>
+{% for a in auth_portal_apps %}
+    <li><a class="tile" href="{{ a.link | default(a.path ~ '/') }}">
+      <span class="mark" aria-hidden="true">{{ a.name[0] | upper }}</span>
+      <span class="name">{{ a.name }}</span>
+      <span class="desc">{{ a.description | default('') }}</span>
+    </a></li>
+{% endfor %}
+  </ul>
+</main>
+<footer>
+  <span>Signed in as {% raw %}{{ html (.Req.Header.Get "Remote-User") }}{% endraw %}</span>
+  <a href="{{ auth_portal_path }}/settings">Account and two-factor settings</a>
+  <a href="{{ auth_portal_path }}/logout">Log out</a>
+</footer>
+</body>
+</html>

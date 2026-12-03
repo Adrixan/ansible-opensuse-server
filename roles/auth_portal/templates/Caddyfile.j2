@@ -1,8 +1,9 @@
 # {{ ansible_managed }}
-# Caddy (role auth_portal): every app host only after Authelia says yes; the portal itself is open.
+# Caddy (role auth_portal): one host. {{ auth_portal_path }} is Authelia; everything else only after Authelia says yes:
+# the welcome page at /, each app under its path{% for a in auth_portal_apps if a.default | default(false) %}, {{ a.name }} for every other path{% endfor %}.
 # Tunnel: plain HTTP on 127.0.0.1:{{ auth_portal_tunnel_port }} (TLS ends at the tunnel's edge).
 {% if auth_portal_direct | bool %}
-# Direct: HTTPS on :443 with Let's Encrypt (TLS-ALPN-01); port 443 must reach this host, names must resolve to it.
+# Direct: HTTPS on :443 with Let's Encrypt (TLS-ALPN-01); port 443 must reach this host, the name must resolve to it.
 {% endif %}
 {
 	admin localhost:2019
@@ -24,7 +25,7 @@
 	}
 }
 
-(hardening) {
+(site) {
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
@@ -32,42 +33,53 @@
 		X-Robots-Tag "noindex, nofollow"
 		-Server
 	}
-}
-
-(portal) {
-	import hardening
-	reverse_proxy 127.0.0.1:{{ auth_portal_port }}
-}
-
-(protected) {
-	import hardening
-	forward_auth 127.0.0.1:{{ auth_portal_port }} {
-		uri /api/authz/forward-auth
-		copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+	handle {{ auth_portal_path }}* {
+		reverse_proxy 127.0.0.1:{{ auth_portal_port }}
 	}
-	reverse_proxy {args[0]}
+	handle {
+		route {
+			forward_auth 127.0.0.1:{{ auth_portal_port }} {
+				uri {{ auth_portal_path }}/api/authz/forward-auth
+				copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+			}
+			@welcome path / /index.html
+			handle @welcome {
+				root * {{ auth_portal_www }}
+				rewrite * /index.html
+				templates
+				file_server
+			}
+{% for a in auth_portal_apps %}
+{% if a.default | default(false) %}
+			@start_{{ loop.index }} path {{ a.path }} {{ a.path }}/
+			handle @start_{{ loop.index }} {
+				rewrite * /
+				reverse_proxy {{ a.upstream }}
+			}
+{% else %}
+			handle {{ a.path }}* {
+				reverse_proxy {{ a.upstream }}
+			}
+{% endif %}
+{% endfor %}
+			handle {
+{% for a in auth_portal_apps if a.default | default(false) %}
+				reverse_proxy {{ a.upstream }}
+{% else %}
+				respond 404
+{% endfor %}
+			}
+		}
+	}
 }
 
 http://{{ auth_portal_host }}:{{ auth_portal_tunnel_port }} {
 	bind 127.0.0.1
-	import portal
+	import site
 }
-{% for app in auth_portal_apps %}
-
-http://{{ app.host }}:{{ auth_portal_tunnel_port }} {
-	bind 127.0.0.1
-	import protected {{ app.upstream }}
-}
-{% endfor %}
 {% if auth_portal_direct | bool %}
 
 https://{{ auth_portal_host }} {
-	import portal
+	import site
 }
-{% for app in auth_portal_apps %}
-
-https://{{ app.host }} {
-	import protected {{ app.upstream }}
-}
-{% endfor %}
 {% endif %}

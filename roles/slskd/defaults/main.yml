@@ -31,6 +31,8 @@ slskd_web_admin_user: admin
 # false switches the web login off, only for a host where something in front of the loopback port authenticates
 # (m11x: Cloudflare Access, Peter 2026-12-02)
 slskd_web_auth: true
+# Path prefix of the web UI behind a reverse proxy (e.g. /slskd); / serves it at the root
+slskd_web_url_base: /
 
 # Soulseek network account: from the controller's environment (yadm-encrypted ~/.config/ai/env.local);
 # without it slskd starts with flags.no_connect and does not log in

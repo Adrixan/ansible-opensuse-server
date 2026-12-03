@@ -35,6 +35,7 @@
   environment:
     FILEBROWSER_ROOT: "{{ filebrowser_root }}"
     FILEBROWSER_PORT: "{{ filebrowser_port }}"
+    FILEBROWSER_BASE_URL: "{{ filebrowser_base_url }}"
     FILEBROWSER_COOLDOWN_HOURS: "{{ filebrowser_cooldown_hours }}"
   register: filebrowser_update
   changed_when: filebrowser_update.stdout_lines[-1] is not match('UP_TO_DATE')
@@ -84,7 +85,8 @@
 
 - name: Wait for FileBrowser
   ansible.builtin.uri:
-    url: "http://127.0.0.1:{{ filebrowser_port }}/health"
+    url: "http://127.0.0.1:{{ filebrowser_port }}{{ filebrowser_base_url | regex_replace('/$', '') }}/health"
+    follow_redirects: none
   register: filebrowser_health
   until: filebrowser_health.status == 200
   retries: 30
@@ -101,7 +103,7 @@
       #!/bin/sh
       # Managed by Ansible (role filebrowser), changes are overwritten
       # topgrade-nightly post hook (role filebrowser): update FileBrowser Quantum past the cooldown.
-      export FILEBROWSER_ROOT={{ filebrowser_root }} FILEBROWSER_PORT={{ filebrowser_port }}
+      export FILEBROWSER_ROOT={{ filebrowser_root }} FILEBROWSER_PORT={{ filebrowser_port }} FILEBROWSER_BASE_URL={{ filebrowser_base_url }}
       export FILEBROWSER_COOLDOWN_HOURS={{ filebrowser_cooldown_hours }}
       exec /usr/local/sbin/filebrowser-update
   when: filebrowser_post_hook | bool

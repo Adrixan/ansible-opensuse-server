@@ -5,11 +5,13 @@
 - name: Check the portal settings
   ansible.builtin.assert:
     that:
-      - auth_portal_cookie_domain | length > 0
-      - auth_portal_host is match('^([a-z0-9-]+\.)*' ~ (auth_portal_cookie_domain | regex_escape) ~ '$')
-      - auth_portal_apps | map(attribute='host') | select('match', '^([a-z0-9-]+\.)*' ~ (auth_portal_cookie_domain | regex_escape) ~ '$') | list | length == auth_portal_apps | length
+      - auth_portal_host | length > 0
+      - auth_portal_subject | length > 0
+      - auth_portal_path is match('^/[a-z0-9_-]+$')
+      - auth_portal_apps | map(attribute='path') | select('match', '^/[a-z0-9_-]+$') | list | length == auth_portal_apps | length
+      - auth_portal_apps | selectattr('default', 'defined') | selectattr('default') | list | length <= 1
       - auth_portal_users | length > 0
-    fail_msg: auth_portal needs a cookie domain, a portal host and app hosts under it, and at least one user
+    fail_msg: auth_portal needs a host, a subject, paths like /name for the portal and every app, at most one default app and a user
 
 - name: Install Caddy
   community.general.zypper:
@@ -171,6 +173,22 @@
     group: root
     mode: '0644'
   notify: Restart authelia
+
+- name: Create the welcome page directory
+  ansible.builtin.file:
+    path: "{{ auth_portal_www }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Write the welcome page
+  ansible.builtin.template:
+    src: welcome.html.j2
+    dest: "{{ auth_portal_www }}/index.html"
+    owner: root
+    group: root
+    mode: '0644'
 
 - name: Write the Caddyfile
   ansible.builtin.template:
