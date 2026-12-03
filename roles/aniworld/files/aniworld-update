@@ -5,17 +5,19 @@
 # older than the cooldown, audited by osv-scanner (CONF/osv-scanner.toml may ignore accepted findings), then
 # patchright's Chromium is fetched as the service user into <venv>/browsers (root-owned afterwards; the unit
 # sets PLAYWRIGHT_BROWSERS_PATH=CURRENT/browsers, so a rollback keeps venv and browser in step). The link
-# CURRENT moves to the new venv,
-# the unit restarts and must answer on 127.0.0.1; otherwise the link goes back and the old venv runs again.
+# CURRENT moves to the new venv
+# (the unit stopped and its config and state, the download database, saved with service-snapshot first), the unit
+# restarts and must answer on 127.0.0.1; otherwise the link and the saved state go back and the old venv runs again.
 # A venv whose interpreter broke (Python package update) is rebuilt at the same version.
-# Last line: UP_TO_DATE, CHANGED, INSTALLED or FAILED with a reason (the nightly report reads it).
+# Last line: UP_TO_DATE, CHANGED, INSTALLED, ROLLED_BACK or FAILED (the nightly report reads it).
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
 readonly ROOT=${ANIWORLD_ROOT:-/opt/aniworld}
 readonly VENVS=$ROOT/venvs CURRENT=$ROOT/current
-readonly CONF=${ANIWORLD_CONF:-/etc/aniworld}
+readonly CONF=${ANIWORLD_CONF:-/etc/aniworld} STATE=${ANIWORLD_STATE:-/var/lib/aniworld}
+readonly SNAP=/usr/local/libexec/service-snapshot
 readonly HELPER=/usr/local/libexec/release-past-cooldown
 readonly COOLDOWN_HOURS=${ANIWORLD_COOLDOWN_HOURS:-24}
 readonly PYTHON=${ANIWORLD_PYTHON:-/usr/bin/python3}
@@ -100,12 +102,24 @@ chown -R root:root "$new/browsers"; chmod -R go-w,a+rX "$new/browsers"
 browser_ok "$new" || { rm -rf -- "$new"; fail "patchright Chromium missing after install"; }
 
 old=$(readlink -f "$CURRENT" 2>/dev/null || true)
+enabled=false
+systemctl is-enabled --quiet "$UNIT" 2>/dev/null && enabled=true
+if $enabled && [[ -n $old ]]; then
+  systemctl stop "$UNIT"
+  if ! "$SNAP" save aniworld "$CONF" "$STATE" >/dev/null 2>&1; then
+    systemctl start "$UNIT"; rm -rf -- "$new"; fail "could not save the aniworld config and state; ${have:-the old venv} stays"
+  fi
+fi
 ln -sfn "$new" "$CURRENT.tmp" && mv -T "$CURRENT.tmp" "$CURRENT"
 if ! restart_if_enabled; then
   if [[ -n $old && -d $old ]]; then
+    systemctl stop "$UNIT"
     ln -sfn "$old" "$CURRENT.tmp" && mv -T "$CURRENT.tmp" "$CURRENT"
-    systemctl restart "$UNIT"
-    fail "aniworld $target did not answer on 127.0.0.1:$PORT, rolled back to ${have:-the previous venv}"
+    "$SNAP" restore aniworld >/dev/null 2>&1 || restore_note=" (state restore failed)"
+    systemctl start "$UNIT"
+    if healthy; then echo "ROLLED_BACK: aniworld $target did not answer on 127.0.0.1:$PORT, ${have:-the previous venv} and its state are back${restore_note:-}"
+    else echo "FAILED: aniworld $target did not answer, and ${have:-the previous venv} does not either after the rollback${restore_note:-}"; fi
+    exit 1
   fi
   fail "aniworld $target did not answer on 127.0.0.1:$PORT"
 fi

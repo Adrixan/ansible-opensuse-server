@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+# Read by /etc/topgrade/pre.d/05-service-versions and post.d/80-services (role topgrade_nightly)
+RESTART_STALE={{ topgrade_nightly_restart_stale | bool | lower }}
+WINDOW_FROM={{ topgrade_nightly_reboot_from | int }}
+WINDOW_UNTIL={{ topgrade_nightly_reboot_until | int }}
+HOLD_UNITS={{ topgrade_nightly_restart_hold | join(' ') | quote }}
+DESKTOP_UNITS={{ topgrade_nightly_restart_desktop | join(' ') | quote }}
+SERVICES=(
+{% for s in topgrade_nightly_services %}
+  {{ (s.unit ~ '|' ~ s.package ~ '|' ~ (s.check | default(''))) | quote }}
+{% endfor %}
+)

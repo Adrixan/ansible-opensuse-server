@@ -66,17 +66,29 @@ NET_RE='timed out|timeout|Failed to fetch|error sending request|[Cc]onnection (r
 is_network_failure() { grep -qE "$NET_RE" <<<"$1"; }
 RETRY_HOOKS=()   # post hooks that failed on the network: the final retry pass runs them again
 declare -A HOOK_LAST=()  # their last output
-# Runs the executables in $HOOKS/<phase>.d in name order; their last output line becomes a note.
-# False when one of them failed for another reason (the others still run). A post hook that failed on the
-# network is only noted here and goes to RETRY_HOOKS.
+# Report lines of a hook: one per service it looks after (UP_TO_DATE, CHANGED old -> new, FAILED ...).
+readonly REPORT_RE='^(UP_TO_DATE|CHANGED|INSTALLED|RESTARTED|ROLLED_BACK|FAILED|HELD|DEFERRED|WAIT|WARN|SKIP):'
+# Notes every report line of a hook except the last line (the caller notes that one), so a hook that looks
+# after several services gets one summary line per service.
+report_notes() { # report_notes <phase> <hook name> <output>
+  local line
+  while IFS= read -r line; do
+    note "$1 hook $2: $(cut -c1-300 <<<"$line")"
+  done < <(sed '$d' <<<"$3" | grep -E "$REPORT_RE")
+}
+# Runs the executables in $HOOKS/<phase>.d in name order; their report lines and their last output line
+# become notes. False when one of them failed for another reason (the others still run). A post hook that
+# failed on the network is only noted here and goes to RETRY_HOOKS.
 run_hooks() { # run_hooks <pre|post>
   local hook hook_out ok=0
   for hook in "$HOOKS/$1.d"/*; do
     [[ -f $hook && -x $hook ]] || continue
     if hook_out=$("$hook" </dev/null 2>&1); then
+      report_notes "$1" "${hook##*/}" "$hook_out"
       note "$1 hook ${hook##*/}: $(tail -n 1 <<<"$hook_out" | cut -c1-300)"
     else
       printf '%s\n' "$hook_out" | tail -n 20
+      report_notes "$1" "${hook##*/}" "$hook_out"
       if [[ $1 == post ]] && is_network_failure "$hook_out"; then
         note "$1 hook ${hook##*/}: network failure, retried later ($(tail -n 1 <<<"$hook_out" | cut -c1-300))"
         RETRY_HOOKS+=("$hook"); HOOK_LAST[$hook]=$hook_out
@@ -287,6 +299,7 @@ while [[ $retry_topgrade == yes || ${#RETRY_HOOKS[@]} -gt 0 ]] && ((attempt < RE
   pending=()
   for hook in "${RETRY_HOOKS[@]}"; do
     if hook_out=$("$hook" </dev/null 2>&1); then
+      report_notes post "${hook##*/}" "$hook_out"
       note "post hook ${hook##*/}: recovered on attempt $attempt (warning: an earlier attempt failed on the network): $(tail -n 1 <<<"$hook_out" | cut -c1-300)"
     elif is_network_failure "$hook_out"; then
       pending+=("$hook"); HOOK_LAST[$hook]=$hook_out

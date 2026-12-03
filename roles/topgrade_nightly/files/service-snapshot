@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# service-snapshot: keep the configuration and state of a service from before its last update, for one cycle,
+# so an update hook can roll the data back together with the binary (a new release may migrate its database).
+#   service-snapshot save <name> <dir>...   tar the dirs into $DIR/<name>.tar.gz (replaces the previous one)
+#   service-snapshot restore <name>         put the dirs back exactly as saved (the unit must be stopped)
+# Downloads and media never belong in the list: only config and state dirs (a few MB, filebrowser's index ~100 MB).
+# Installed by the roles whose update hooks use it (from roles/topgrade_nightly/files).
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+readonly DIR=${SERVICE_SNAPSHOT_DIR:-/var/backups/service-updates}
+
+usage() { echo "usage: service-snapshot save <name> <dir>... | restore <name>" >&2; exit 2; }
+valid_name() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "service-snapshot: bad name '$1'" >&2; exit 2; }; }
+
+case ${1:-} in
+  save)
+    (($# >= 3)) || usage
+    name=$2; shift 2; valid_name "$name"
+    rel=()
+    for d in "$@"; do
+      [[ $d == /* && $d != / && -d $d ]] || { echo "service-snapshot: '$d' is not an absolute directory" >&2; exit 2; }
+      rel+=("${d#/}")
+    done
+    install -d -m 0700 "$DIR"
+    # --numeric-owner and --xattrs/--acls keep owners and modes for the restore; sockets are skipped by tar
+    tar --create --gzip --numeric-owner --acls --xattrs --file "$DIR/$name.tar.gz.new" -C / -- "${rel[@]}"
+    printf '%s\n' "$@" >"$DIR/$name.dirs.new"
+    mv -f "$DIR/$name.tar.gz.new" "$DIR/$name.tar.gz"
+    mv -f "$DIR/$name.dirs.new" "$DIR/$name.dirs"
+    ;;
+  restore)
+    (($# == 2)) || usage
+    name=$2; valid_name "$name"
+    [[ -f $DIR/$name.tar.gz && -f $DIR/$name.dirs ]] || { echo "service-snapshot: no snapshot of $name" >&2; exit 1; }
+    # check the archive before anything is removed
+    tar --list --gzip --file "$DIR/$name.tar.gz" >/dev/null
+    while IFS= read -r d; do
+      [[ $d == /* && $d != / ]] || { echo "service-snapshot: bad dir '$d' in $DIR/$name.dirs" >&2; exit 1; }
+      # empty the dir, keep the dir itself (systemd's StateDirectory owns its mode)
+      [[ -d $d ]] && find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    done <"$DIR/$name.dirs"
+    tar --extract --gzip --numeric-owner --acls --xattrs --same-permissions --file "$DIR/$name.tar.gz" -C /
+    ;;
+  *) usage ;;
+esac

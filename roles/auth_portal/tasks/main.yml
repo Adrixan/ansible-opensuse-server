@@ -40,13 +40,19 @@
     - { path: "{{ auth_portal_conf_dir }}/secrets", owner: root, group: authelia, mode: '0750' }
     - { path: "{{ auth_portal_state_dir }}", owner: authelia, group: authelia, mode: '0700' }
 
-- name: Install the release cooldown helper (shared with topgrade_nightly)
+- name: Install the update helpers shared with topgrade_nightly (release cooldown, osv-scanner gate, state snapshot)
   ansible.builtin.copy:
-    src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown"
-    dest: /usr/local/libexec/release-past-cooldown
+    src: "{{ role_path }}/../topgrade_nightly/files/{{ item }}"
+    dest: "/usr/local/libexec/{{ item }}"
     owner: root
     group: root
     mode: '0755'
+  loop: [release-past-cooldown, osv-binary-gate, service-snapshot]
+
+- name: Install osv-scanner for the release-binary gate
+  community.general.zypper:
+    name: osv-scanner
+    state: present
 
 - name: Install authelia-update
   ansible.builtin.copy:
@@ -63,6 +69,7 @@
     AUTHELIA_CONF: "{{ auth_portal_conf_dir }}"
     AUTHELIA_PORT: "{{ auth_portal_port }}"
     AUTHELIA_COOLDOWN_HOURS: "{{ auth_portal_cooldown_hours }}"
+    AUTHELIA_STATE: "{{ auth_portal_state_dir }}"
   register: auth_portal_update
   changed_when: auth_portal_update.stdout_lines[-1] is not match('UP_TO_DATE')
   failed_when: auth_portal_update.rc != 0 or auth_portal_update.stdout_lines[-1] is match('FAILED')
@@ -241,5 +248,6 @@
       # topgrade-nightly post hook (role auth_portal): update Authelia past the cooldown.
       export AUTHELIA_ROOT={{ auth_portal_root }} AUTHELIA_CONF={{ auth_portal_conf_dir }}
       export AUTHELIA_PORT={{ auth_portal_port }} AUTHELIA_COOLDOWN_HOURS={{ auth_portal_cooldown_hours }}
+      export AUTHELIA_STATE={{ auth_portal_state_dir }}
       exec /usr/local/sbin/authelia-update
   when: auth_portal_post_hook | bool

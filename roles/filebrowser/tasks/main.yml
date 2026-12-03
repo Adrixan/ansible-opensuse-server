@@ -22,6 +22,20 @@
     - { path: "{{ filebrowser_root }}/releases", group: root, mode: '0755' }
     - { path: "{{ filebrowser_conf_dir }}", group: "{{ filebrowser_group }}", mode: '0750' }
 
+- name: Install the update helpers shared with topgrade_nightly (osv-scanner gate, state snapshot)
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../topgrade_nightly/files/{{ item }}"
+    dest: "/usr/local/libexec/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [osv-binary-gate, service-snapshot]
+
+- name: Install osv-scanner for the release-binary gate
+  community.general.zypper:
+    name: osv-scanner
+    state: present
+
 - name: Install filebrowser-update
   ansible.builtin.copy:
     src: filebrowser-update
@@ -37,6 +51,8 @@
     FILEBROWSER_PORT: "{{ filebrowser_port }}"
     FILEBROWSER_BASE_URL: "{{ filebrowser_base_url }}"
     FILEBROWSER_COOLDOWN_HOURS: "{{ filebrowser_cooldown_hours }}"
+    FILEBROWSER_CONF: "{{ filebrowser_conf_dir }}"
+    FILEBROWSER_STATE: "{{ filebrowser_state_dir }}"
   register: filebrowser_update
   changed_when: filebrowser_update.stdout_lines[-1] is not match('UP_TO_DATE')
   failed_when: filebrowser_update.rc != 0 or filebrowser_update.stdout_lines[-1] is match('FAILED')
@@ -105,5 +121,6 @@
       # topgrade-nightly post hook (role filebrowser): update FileBrowser Quantum past the cooldown.
       export FILEBROWSER_ROOT={{ filebrowser_root }} FILEBROWSER_PORT={{ filebrowser_port }} FILEBROWSER_BASE_URL={{ filebrowser_base_url }}
       export FILEBROWSER_COOLDOWN_HOURS={{ filebrowser_cooldown_hours }}
+      export FILEBROWSER_CONF={{ filebrowser_conf_dir }} FILEBROWSER_STATE={{ filebrowser_state_dir }}
       exec /usr/local/sbin/filebrowser-update
   when: filebrowser_post_hook | bool

@@ -110,13 +110,14 @@
     mode: '2775'
   loop: "{{ [aniworld_download_root] + aniworld_custom_paths | map(attribute='folder') | map('regex_replace', '^', aniworld_download_root ~ '/') | list }}"
 
-- name: Install the release cooldown helper (shared with topgrade_nightly)
+- name: Install the update helpers shared with topgrade_nightly (release cooldown, state snapshot)
   ansible.builtin.copy:
-    src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown"
-    dest: /usr/local/libexec/release-past-cooldown
+    src: "{{ role_path }}/../topgrade_nightly/files/{{ item }}"
+    dest: "/usr/local/libexec/{{ item }}"
     owner: root
     group: root
     mode: '0755'
+  loop: [release-past-cooldown, service-snapshot]
 
 - name: Install aniworld-update and the custom path helper
   ansible.builtin.copy:
@@ -186,6 +187,7 @@
     ANIWORLD_USER: "{{ aniworld_user }}"
     ANIWORLD_PORT: "{{ aniworld_port | string }}"
     ANIWORLD_COOLDOWN_HOURS: "{{ aniworld_cooldown_hours | string }}"
+    ANIWORLD_STATE: "{{ aniworld_state_dir }}"
   register: aniworld_update
   changed_when: (aniworld_update.stdout_lines | last | default('')) is match('(CHANGED|INSTALLED):')
   when: not ansible_check_mode
@@ -249,6 +251,7 @@
       # topgrade-nightly post hook (role aniworld): update AniWorld-Downloader past the cooldown.
       export ANIWORLD_ROOT={{ aniworld_root }} ANIWORLD_CONF={{ aniworld_conf_dir }} ANIWORLD_PYTHON={{ aniworld_python }}
       export ANIWORLD_USER={{ aniworld_user }} ANIWORLD_PORT={{ aniworld_port }} ANIWORLD_COOLDOWN_HOURS={{ aniworld_cooldown_hours }}
+      export ANIWORLD_STATE={{ aniworld_state_dir }}
       exec /usr/local/sbin/aniworld-update
   when: aniworld_post_hook | bool
 

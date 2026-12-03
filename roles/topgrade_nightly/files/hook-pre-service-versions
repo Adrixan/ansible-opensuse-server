@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# topgrade-nightly pre hook (topgrade_nightly): record the package version of each watched service before the
+# update, so the post hook 80-services can report UP_TO_DATE or CHANGED old -> new. Never fails (a failing pre
+# hook would skip the whole update). Config: /etc/topgrade/services.conf (role variable topgrade_nightly_services).
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+readonly CONF=${SERVICES_CONF:-/etc/topgrade/services.conf} STATE=${SERVICES_STATE:-/var/lib/topgrade-nightly}
+SERVICES=()
+# shellcheck source=/dev/null
+[[ -r $CONF ]] && . "$CONF"
+install -d -m 0700 "$STATE" 2>/dev/null
+: >"$STATE/service-versions.new" 2>/dev/null || { echo "service versions: state dir not writable"; exit 0; }
+n=0
+for entry in "${SERVICES[@]}"; do
+  IFS='|' read -r _ pkg _ <<<"$entry"
+  [[ -n $pkg ]] || continue
+  printf '%s %s\n' "$pkg" "$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$pkg" 2>/dev/null || echo none)" >>"$STATE/service-versions.new"
+  n=$((n + 1))
+done
+mv -f "$STATE/service-versions.new" "$STATE/service-versions"
+echo "service versions recorded: $n packages"

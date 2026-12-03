@@ -1,0 +1,92 @@
+#!/usr/bin/python3 -I
+"""osv-binary-gate: audit a downloaded release binary with osv-scanner before it replaces the installed one.
+
+Usage: osv-binary-gate <new binary> [<installed binary>] [--config <osv-scanner.toml>]
+
+Go binaries carry their module list (build info), which osv-scanner's go/binary plugin reads. Both binaries are
+scanned now against the same database, so the gate compares like with like:
+- exit 0, "OK: ..."           no known vulnerability in the new binary
+- exit 0, "WARN: ..."         known vulnerabilities, but none the installed binary does not have already
+                              (no fixed release exists; installing does not make things worse)
+- exit 0, "WARN: ... not auditable"  no build info (stripped, packed or not Go); nothing to compare
+- exit 3, "HELD: ..."         the new binary adds vulnerabilities: keep the installed one, report the IDs
+                              (accepted IDs go into the --config file with a reason, as in audit-exceptions)
+- exit 1, "FAILED: ..."       osv-scanner missing or broken (fails closed)
+The last output line is the verdict; update hooks print it as a WARN or HELD report line.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def scan(path: str, config: str | None) -> set[str] | None:
+    """Vulnerability IDs osv-scanner finds in the binary; None when it holds no readable build info."""
+    with tempfile.TemporaryDirectory(prefix="osv-gate-") as tmp:
+        # scan a private copy: the plugin walks the given path and must not follow links elsewhere
+        copy = os.path.join(tmp, os.path.basename(path))
+        shutil.copyfile(path, copy)
+        os.chmod(copy, 0o700)  # the go/binary extractor only reads executable files
+        args = ["osv-scanner", "scan", "source", "--x-no-default-plugins", "--x-plugins", "go/binary",
+                "--format", "json"]
+        if config:
+            args += ["--config", config]
+        proc = subprocess.run(args + [copy], capture_output=True, text=True, timeout=600, check=False)
+    if proc.returncode == 128:  # "No package sources found"
+        return None
+    if proc.returncode not in (0, 1):
+        raise RuntimeError(f"osv-scanner exit {proc.returncode}: {proc.stderr.strip().splitlines()[-1:]}")
+    data = json.loads(proc.stdout or "{}")
+    ids = set()
+    for result in data.get("results") or []:
+        for pkg in result.get("packages") or []:
+            for vuln in pkg.get("vulnerabilities") or []:
+                ids.add(vuln["id"])
+    return ids
+
+
+def fmt(ids: set[str], limit: int = 8) -> str:
+    items = sorted(ids)
+    more = f" +{len(items) - limit} more" if len(items) > limit else ""
+    return " ".join(items[:limit]) + more
+
+
+def main(argv: list[str]) -> int:
+    config = None
+    if "--config" in argv:
+        i = argv.index("--config")
+        config = argv[i + 1] if i + 1 < len(argv) else None
+        argv = argv[:i] + argv[i + 2:]
+        if config and not os.path.isfile(config):
+            config = None
+    if not 1 <= len(argv) <= 2:
+        print(__doc__.strip().splitlines()[2], file=sys.stderr)
+        return 2
+    new, old = argv[0], (argv[1] if len(argv) == 2 else None)
+    if shutil.which("osv-scanner") is None:
+        print("FAILED: osv-scanner is not installed")
+        return 1
+    try:
+        new_ids = scan(new, config)
+        old_ids = scan(old, config) if old and os.path.isfile(old) else None
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"FAILED: {exc}")
+        return 1
+    if new_ids is None:
+        print("WARN: not auditable (no Go build info in the binary)")
+        return 0
+    if not new_ids:
+        print("OK: no known vulnerabilities")
+        return 0
+    added = new_ids - (old_ids or set()) if old_ids is not None else set()
+    if added and old_ids is not None:
+        print(f"HELD: the new release adds {len(added)} known vulnerabilities: {fmt(added)}")
+        return 3
+    print(f"WARN: {len(new_ids)} known vulnerabilities, none new against the installed release: {fmt(new_ids)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
