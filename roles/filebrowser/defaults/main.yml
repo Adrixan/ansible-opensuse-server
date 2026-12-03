@@ -11,6 +11,7 @@ filebrowser_group: "{{ filebrowser_user }}"
 filebrowser_source: ""                # folder shown, e.g. the user's home (required)
 filebrowser_source_name: Home
 filebrowser_port: 18090
+filebrowser_base_url: /              # path prefix behind the proxy, e.g. /files
 filebrowser_proxy_header: Remote-User
 filebrowser_logout_url: ""            # e.g. the portal's logout page
 # Top-level dot entries of filebrowser_source (keys, mail, browser profiles, app configs) are made inaccessible

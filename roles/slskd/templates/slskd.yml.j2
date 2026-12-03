@@ -25,6 +25,7 @@ transfers:
     speed_limit: {{ slskd_download_speed_limit_kib }}
 web:
   port: {{ slskd_web_port }}
+  url_base: {{ slskd_web_url_base | to_json }}
   ip_address: 127.0.0.1
   https:
     disabled: true
