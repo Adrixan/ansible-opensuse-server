@@ -13,6 +13,9 @@ topgrade_nightly_timer: true            # false: no automatic runs, only `update
 topgrade_nightly_time: "03:30"
 topgrade_nightly_random_delay: 20min
 topgrade_nightly_reboot: false          # true only where an unattended boot works
+# Reboot after every successful timer run, also when no update needs it (Peter, 2026-12-04, m11x); needs
+# topgrade_nightly_reboot and keeps every gate (window, stick, pre-reboot check, waits). update-system never does.
+topgrade_nightly_reboot_always: false
 topgrade_nightly_reboot_from: 1         # reboot window, local hours [from, until)
 topgrade_nightly_reboot_until: 6
 topgrade_nightly_min_free_mb: 4096

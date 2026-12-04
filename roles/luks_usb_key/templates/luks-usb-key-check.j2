@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# Legacy-BIOS GRUB with /boot inside LUKS1 (role luks_usb_key): an unattended boot needs the custom GRUB core
+# (it opens the volume with the stick's keyfile) and an initrd that opens the root volume with its embedded key.
+# Used by topgrade-nightly before an unattended reboot (PRE_REBOOT_CHECK) and after it (POST_BOOT_CHECK).
+#   luks-usb-key-check             custom core installed, every initrd's crypttab and embedded key open the root
+#   luks-usb-key-check --key       the same, plus: the stick is plugged in and its keyfile opens the root volume
+#   luks-usb-key-check --post-boot one line on how the boot went (initrd time); non-zero on a problem
+set -euo pipefail
+shopt -s nullglob
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+readonly LUKS=/dev/disk/by-uuid/{{ luks_usb_key_luks_uuid }}
+readonly STICK=/dev/disk/by-uuid/{{ luks_usb_key_fs_uuid }}
+readonly KEY_PATH={{ luks_usb_key_path | quote }}
+
+if [[ ${1:-} == --post-boot ]]; then
+  # The stick is read by GRUB before the kernel: a missing key stops the boot at GRUB's passphrase prompt, so
+  # reaching this point already means it worked. The initrd uses the embedded key and must not wait either.
+  initrd_us=$(systemctl show -p InitRDTimestampMonotonic --value) || initrd_us=0
+  userspace_us=$(systemctl show -p UserspaceTimestampMonotonic --value) || userspace_us=0
+  if [[ $initrd_us =~ ^[0-9]+$ && $userspace_us =~ ^[0-9]+$ ]] && ((initrd_us > 0 && userspace_us > initrd_us)); then
+    t=$(awk -v us="$((userspace_us - initrd_us))" 'BEGIN { printf "%.1fs", us / 1e6 }')
+    if ((userspace_us - initrd_us > 60000000)); then echo "initrd took $t: the root volume probably waited for the passphrase"; exit 1; fi
+    echo "unlocked by GRUB from the stick, root opened in the initrd within $t; default target $(systemctl get-default)"
+  else
+    echo "booted (initrd time unknown); default target $(systemctl get-default)"
+  fi
+  exit 0
+fi
+
+[[ -e $LUKS ]] || { echo "the LUKS volume is missing"; exit 1; }
+core=$(grub-usbkey-core check 2>&1 | tail -n 1) || { echo "grub-usbkey-core check failed: $core"; exit 1; }
+[[ $core == *"custom core already installed"* ]] || { echo "the custom GRUB core is not installed ($core)"; exit 1; }
+
+checked=0
+for initrd in /boot/initrd-*; do
+  [[ $initrd == *.old || $initrd == *kdump* ]] && continue
+  name=${initrd##*/}
+  lsinitrd -f etc/crypttab "$initrd" | grep -qE '^[^ ]+ +[^ ]+ +/\.root\.key( |$)' || { echo "$name: crypttab lacks the embedded key"; exit 1; }
+  lsinitrd -f .root.key "$initrd" | cryptsetup open --test-passphrase --key-file=- "$LUKS" \
+    || { echo "$name: the embedded key does not open the root volume"; exit 1; }
+  checked=$((checked + 1))
+done
+((checked)) || { echo "no initrd found"; exit 1; }
+echo "custom GRUB core installed; all $checked initrds open the root volume"
+
+if [[ ${1:-} == --key ]]; then
+  [[ -e $STICK ]] || { echo "the stick is not plugged in"; exit 1; }
+  # findmnt exits 1 for an unmounted stick, which pipefail and set -e would turn into a silent exit 1
+  mnt=$(findmnt -rno TARGET "$STICK" | head -n 1 || true)
+  if [[ -z $mnt ]]; then
+    mnt=$(mktemp -d)
+    mount -o ro,nodev,nosuid,noexec "$STICK" "$mnt"
+    trap 'umount "$mnt"; rmdir "$mnt"' EXIT
+  fi
+  cryptsetup open --test-passphrase --key-file "$mnt$KEY_PATH" "$LUKS" \
+    || { echo "the stick's keyfile does not open the root volume"; exit 1; }
+  echo "the stick's keyfile opens the root volume"
+fi

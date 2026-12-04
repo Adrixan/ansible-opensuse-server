@@ -9,13 +9,14 @@
       - "'ruby_gems' not in topgrade_nightly_steps"
       - topgrade_nightly_time is match('^([01][0-9]|2[0-3]):[0-5][0-9]$')
       - topgrade_nightly_reboot_from | int < topgrade_nightly_reboot_until | int
+      - not (topgrade_nightly_reboot_always | bool) or (topgrade_nightly_reboot | bool)
       - topgrade_nightly_firmware in ['off', 'report', 'install']
       - topgrade_nightly_firmware_report is not defined
       - topgrade_nightly_services | selectattr('unit', 'defined') | selectattr('package', 'defined') | list | length == topgrade_nightly_services | length
       - topgrade_nightly_services | map(attribute='unit') | select('match', '^[A-Za-z0-9@._-]+\.service$') | list | length == topgrade_nightly_services | length
       - topgrade_nightly_services | map(attribute='check') | select('defined') | reject('match', '^(https?://[^ |]+|cmd:[^|]+)?$') | list | length == 0
     fail_msg: >-
-      Check topgrade_nightly_steps (no firmware, self_update, ruby_gems), _time (HH:MM), the reboot window and
+      Check topgrade_nightly_steps (no firmware, self_update, ruby_gems), _time (HH:MM), the reboot window (reboot_always needs reboot) and
       topgrade_nightly_firmware (off, report, install; topgrade_nightly_firmware_report is gone: drop it from hosts) and
       topgrade_nightly_services (unit x.service, package, optional check http://... or cmd:..., no "|")
 
