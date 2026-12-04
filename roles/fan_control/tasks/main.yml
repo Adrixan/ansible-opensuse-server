@@ -1,0 +1,116 @@
+---
+# tasks file for fan_control
+- name: Check the role variables
+  ansible.builtin.assert:
+    that:
+      - fan_control_off | float < fan_control_on | float < fan_control_high | float
+      - fan_control_off | float < fan_control_high_off | float < fan_control_high | float
+      - fan_control_high | float <= 85
+      - fan_control_dwell | int >= 30
+      - fan_control_runtime_watchdog | string is match('^(0|[0-9]+(s|min))$')
+    fail_msg: "fan_control needs off < on < high, off < high_off < high, high <= 85 C, dwell >= 30 s"
+
+- name: Refuse machines without the Dell SMM BIOS interface
+  ansible.builtin.assert:
+    that: ansible_facts['system_vendor'] in ['Dell Inc.', 'Alienware']
+    fail_msg: "fan_control drives the fan through dell_smm_hwmon (Dell and Alienware laptops only)"
+
+- name: Check for a hardware watchdog
+  ansible.builtin.stat:
+    path: /dev/watchdog0
+  register: fan_control_wdt
+
+- name: Refuse a runtime watchdog without a watchdog device
+  ansible.builtin.assert:
+    that: fan_control_runtime_watchdog | string == '0' or fan_control_wdt.stat.exists
+    fail_msg: "no /dev/watchdog0: set fan_control_runtime_watchdog to 0"
+
+- name: Install fan-curve
+  ansible.builtin.copy:
+    src: fan-curve
+    dest: "{{ fan_control_bin }}"
+    owner: root
+    group: root
+    mode: '0755'
+  notify: Restart fan-curve
+
+- name: Install the fan-curve unit
+  ansible.builtin.template:
+    src: fan-curve.service.j2
+    dest: /etc/systemd/system/fan-curve.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: fan_control_unit
+  notify: Restart fan-curve
+
+- name: Remove the old autostart that ran i8kmon in the desktop session
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ fan_control_legacy_autostart }}"
+
+- name: Stop an i8kmon still running from that autostart (it would fight fan-curve)
+  ansible.builtin.command: pkill -f '^tclsh /usr/bin/i8kmon'
+  register: fan_control_i8kmon
+  changed_when: fan_control_i8kmon.rc == 0
+  failed_when: fan_control_i8kmon.rc > 1
+
+- name: Enable and start fan-curve
+  ansible.builtin.systemd_service:
+    name: fan-curve.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not (ansible_check_mode and fan_control_unit is changed)  # a check run of the first install has no unit yet
+
+- name: Configure the hardware watchdog that systemd pets
+  ansible.builtin.copy:
+    dest: /etc/systemd/system.conf.d/60-fan-control-watchdog.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Ansible role fan_control: a hang in the SMM firmware stops PID 1 petting the chipset watchdog, which then reboots
+      [Manager]
+      RuntimeWatchdogSec={{ fan_control_runtime_watchdog }}
+  when: fan_control_runtime_watchdog | string != '0'
+
+- name: Remove the watchdog configuration
+  ansible.builtin.file:
+    path: /etc/systemd/system.conf.d/60-fan-control-watchdog.conf
+    state: absent
+  when: fan_control_runtime_watchdog | string == '0'
+
+- name: Read the running and the configured watchdog timeout
+  ansible.builtin.shell: |
+    set -euo pipefail
+    want=$(systemd-analyze timespan {{ fan_control_runtime_watchdog | quote }} | awk '$1 == "μs:" { print $2 }')
+    have=$(busctl get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+      org.freedesktop.systemd1.Manager RuntimeWatchdogUSec | awk '{ print $2 }')
+    echo "$want $have"
+  args:
+    executable: /bin/bash
+  register: fan_control_wdt_usec
+  changed_when: false
+  check_mode: false
+
+- name: Apply the watchdog timeout to the running systemd (no reexec needed)
+  ansible.builtin.command: >-
+    busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1
+    org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t {{ fan_control_wdt_usec.stdout.split()[0] }}
+  when: fan_control_wdt_usec.stdout.split() | unique | length > 1
+  changed_when: true
+
+- name: Flush handlers before the check
+  ansible.builtin.meta: flush_handlers
+
+- name: Check that fan-curve runs and holds a fan state
+  ansible.builtin.command: systemctl show -p ActiveState -p StatusText --value fan-curve.service
+  register: fan_control_status
+  changed_when: false
+  check_mode: false
+  retries: 6
+  delay: 5
+  until: fan_control_status.stdout_lines[0] == 'active' and fan_control_status.stdout is search('state [0-2],')
+  when: not ansible_check_mode

@@ -1,0 +1,259 @@
+#!/usr/bin/python3 -I
+"""fan-curve: quiet fan curve for laptops whose fan only the Dell SMM BIOS interface drives (dell_smm_hwmon).
+
+Built for the Alienware M11x (BIOS A05, "legacy SMM handler on unsupported machine"), where measured:
+- a fan state write (pwm1) is an SMM call that holds every core for about 1.6 s; reads take about 10 ms
+- the BIOS keeps its own curve (fan on at 53 to 57 C, off near 43 C) and never reports it through pwm1, which
+  reads back only what was written; a written state holds until the next BIOS threshold crossing
+So the daemon reads the CPU temperature from coretemp (no SMM), writes a fan state only when the state changes
+(more cooling at once, less cooling after --dwell seconds since the last write), checks every --check seconds
+whether the fan matches the state (fan1_input) and rewrites it at most every --correct seconds (the BIOS
+switched the fan on below --on, or off while cooling is wanted). States: 0 off, 1 low, 2 high.
+
+  0 -> 1 at --on, 1 -> 0 at --off, any -> 2 at --high, 2 -> 1 at --high-off (2 -> 0 at --off)
+Failsafe: no readable temperature means state 2; SIGTERM and exit leave the fan on state 2; `fan-curve --failsafe` (the
+unit's ExecStopPost, also after a crash or a watchdog kill) writes state 2 unless pwm1 already says so.
+Systemd: Type=notify with WatchdogSec (READY=1, WATCHDOG=1 every loop, STATUS=).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import socket
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+PWM = {0: 0, 1: 128, 2: 255}  # dell_smm_hwmon maps pwm 0..255 to its fan states 0..2 (pwm multiplier 128)
+FAILSAFE = 2
+
+
+@dataclass(frozen=True)
+class Curve:
+    on: float
+    off: float
+    high: float
+    high_off: float
+
+    def validate(self) -> None:
+        if not (self.off < self.on < self.high and self.off < self.high_off < self.high):
+            raise ValueError("need off < on < high and off < high-off < high")
+
+    def target(self, temp: float | None, state: int) -> int:
+        """The fan state for this temperature, starting from the current state (hysteresis)."""
+        if temp is None or temp >= self.high:
+            return 2
+        if state == 2:
+            return 2 if temp > self.high_off else (1 if temp > self.off else 0)
+        if state == 1:
+            return 1 if temp > self.off else 0
+        return 1 if temp >= self.on else 0
+
+
+@dataclass
+class Timing:
+    dwell: float
+    check: float
+    correct: float
+    settle: float = 15.0  # a fan needs a few seconds to spin up or down before fan1_input says so
+
+
+class Controller:
+    """Decides when to write; pure apart from the clock values it is given (tested without hardware)."""
+
+    def __init__(self, curve: Curve, timing: Timing) -> None:
+        self.curve, self.timing = curve, timing
+        self.state: int | None = None  # unknown until the first write
+        self.last_write = float("-inf")
+        self.last_correct = float("-inf")
+
+    def step(self, now: float, temp: float | None) -> int | None:
+        """The state to write now, or None."""
+        if self.state is None:
+            return self.curve.target(temp, 0)
+        want = self.curve.target(temp, self.state)
+        if want == self.state:
+            return None
+        if want > self.state:  # more cooling: at once
+            return want
+        return want if now - self.last_write >= self.timing.dwell else None
+
+    def correction(self, now: float, rpm: int | None) -> int | None:
+        """Rewrite the state when the fan disagrees with it (the BIOS acted), rate-limited."""
+        if self.state is None or rpm is None or now - self.last_write < self.timing.settle:
+            return None
+        if (self.state == 0) == (rpm == 0):
+            return None
+        if now - self.last_correct < self.timing.correct:
+            return None
+        self.last_correct = now
+        return self.state
+
+    def wrote(self, now: float, state: int) -> None:
+        self.state, self.last_write = state, now
+
+
+class Hardware:
+    def __init__(self, sysfs: Path) -> None:
+        self.smm = self._find(sysfs, "dell_smm")
+        self.core = self._find(sysfs, "coretemp", required=False)
+        self.pwm = self.smm / "pwm1"
+
+    @staticmethod
+    def _find(sysfs: Path, name: str, required: bool = True) -> Path | None:
+        for d in sorted((sysfs / "class/hwmon").glob("hwmon*")):
+            try:
+                if (d / "name").read_text().strip() == name:
+                    return d
+            except OSError:
+                continue
+        if required:
+            raise FileNotFoundError(f"no hwmon device named {name}")
+        return None
+
+    @staticmethod
+    def _milli(path: Path) -> float | None:
+        try:
+            return int(path.read_text().strip()) / 1000
+        except (OSError, ValueError):
+            return None
+
+    def core_temp(self) -> float | None:
+        if self.core is None:
+            return None
+        temps = [t for p in self.core.glob("temp*_input") if (t := self._milli(p)) is not None]
+        return max(temps) if temps else None
+
+    def smm_temp(self) -> float | None:  # one SMM call
+        return self._milli(self.smm / "temp1_input")
+
+    def rpm(self) -> int | None:  # one SMM call
+        try:
+            return int((self.smm / "fan1_input").read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+    def read_pwm(self) -> int | None:
+        try:
+            return int(self.pwm.read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+    def write(self, state: int) -> float:
+        """Write the fan state; returns the seconds the SMM call took."""
+        start = time.monotonic()
+        self.pwm.write_text(f"{PWM[state]}\n")
+        return time.monotonic() - start
+
+
+def notify(message: str) -> None:
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as s:
+        s.connect(addr)
+        s.sendall(message.encode())
+
+
+def log(message: str) -> None:
+    print(message, flush=True)
+
+
+def failsafe(hw: Hardware) -> int:
+    if hw.read_pwm() == PWM[FAILSAFE]:
+        log("failsafe: fan already on state 2")
+        return 0
+    took = hw.write(FAILSAFE)
+    log(f"failsafe: fan set to state 2 ({took:.1f} s)")
+    return 0
+
+
+def run(hw: Hardware, ctl: Controller, interval: float) -> int:
+    stop = False
+
+    def on_signal(_signo: int, _frame: object) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    smm_temp: float | None = None
+    last_check = float("-inf")
+    ready = False
+    try:
+        while not stop:
+            now = time.monotonic()
+            if now - last_check >= ctl.timing.check:
+                last_check = now
+                smm_temp = hw.smm_temp()
+                fix = ctl.correction(now, hw.rpm())
+                if fix is not None:
+                    took = hw.write(fix)
+                    ctl.wrote(time.monotonic(), fix)
+                    log(f"corrected: the fan disagreed with state {fix} (BIOS), rewritten ({took:.1f} s)")
+            temps = [t for t in (hw.core_temp(), smm_temp) if t is not None]
+            temp = max(temps) if temps else None
+            want = ctl.step(now, temp)
+            if want is not None:
+                before = ctl.state
+                took = hw.write(want)
+                ctl.wrote(time.monotonic(), want)
+                shown = "unreadable" if temp is None else f"{temp:.0f} C"
+                log(f"state {'start' if before is None else before} -> {want} at {shown} ({took:.1f} s)")
+            if not ready:
+                notify("READY=1")
+                ready = True
+            notify(f"WATCHDOG=1\nSTATUS=state {ctl.state}, {'?' if temp is None else f'{temp:.0f}'} C")
+            time.sleep(interval)
+    finally:
+        notify("STOPPING=1")
+        if ctl.state != FAILSAFE:
+            took = hw.write(FAILSAFE)
+            log(f"stopping: fan left on state 2 ({took:.1f} s)")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="fan-curve", description=__doc__.splitlines()[0])
+    p.add_argument("--on", type=float, default=58)
+    p.add_argument("--off", type=float, default=50)
+    p.add_argument("--high", type=float, default=68)
+    p.add_argument("--high-off", type=float, default=62)
+    p.add_argument("--interval", type=float, default=5, help="seconds between temperature reads")
+    p.add_argument("--check", type=float, default=30, help="seconds between fan checks (SMM reads)")
+    p.add_argument("--dwell", type=float, default=60, help="seconds before a write that lowers cooling")
+    p.add_argument("--correct", type=float, default=120, help="seconds between corrections of the BIOS")
+    p.add_argument("--settle", type=float, default=15, help="seconds after a write before the fan is checked")
+    p.add_argument("--wait", type=float, default=30, help="seconds to wait for the hwmon device at start")
+    p.add_argument("--sysfs", type=Path, default=Path("/sys"))
+    p.add_argument("--failsafe", action="store_true", help="set the fan to state 2 and exit")
+    a = p.parse_args(argv)
+    curve = Curve(a.on, a.off, a.high, a.high_off)
+    try:
+        curve.validate()
+    except ValueError as exc:
+        p.error(str(exc))
+    deadline = time.monotonic() + a.wait
+    while True:
+        try:
+            hw = Hardware(a.sysfs)
+            break
+        except FileNotFoundError as exc:
+            if time.monotonic() >= deadline:
+                log(f"fan-curve: {exc}")
+                return 1
+            time.sleep(1)
+    if a.failsafe:
+        return failsafe(hw)
+    if hw.core is None:
+        log("fan-curve: no coretemp hwmon, using the SMM temperature only (one SMM read per check)")
+    log(f"fan-curve: on {a.on:g} C, off {a.off:g} C, high {a.high:g} C, back to low {a.high_off:g} C")
+    return run(hw, Controller(curve, Timing(a.dwell, a.check, a.correct, a.settle)), a.interval)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

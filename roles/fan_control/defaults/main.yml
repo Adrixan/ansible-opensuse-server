@@ -1,0 +1,17 @@
+---
+# fan_control: quiet fan curve for laptops whose fan only the Dell SMM BIOS interface drives (dell_smm_hwmon),
+# built and measured on the Alienware M11x (Peter, 2026-12-04: "fans only start around 55-60°"). The BIOS alone
+# starts the fan at 53 to 57 C and runs it down to ~43 C; fan-curve keeps it off until fan_control_on.
+# Temperatures in C (max of coretemp and the SMM CPU sensor); low = state 1 (~3500 rpm), high = state 2 (~5000 rpm).
+fan_control_on: 58         # off -> low
+fan_control_off: 50        # low or high -> off
+fan_control_high: 68       # -> high
+fan_control_high_off: 62   # high -> low
+fan_control_dwell: 60      # seconds after a write before one that lowers cooling (each write stalls ~1.6 s)
+fan_control_bin: /usr/local/libexec/fan-curve
+# systemd pets the chipset watchdog (iTCO_wdt) and the machine reboots when it stops: a hang in SMM firmware
+# otherwise needs someone at the power button. "0" leaves it off. Needs a /dev/watchdog0.
+fan_control_runtime_watchdog: 2min
+# the old KDE autostart that started i8kmon (it would fight fan-curve when a desktop session starts)
+fan_control_legacy_autostart:
+  - "{{ target_user_home | default('/home/Adrixan') }}/.config/autostart/fancontrol.sh.desktop"
