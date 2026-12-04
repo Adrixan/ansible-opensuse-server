@@ -5,7 +5,7 @@
 - schulpc local hosts: flag true; `topgrade_nightly_reboot_wait_units` gained `Adrixan:glimmersteig-nightly-art.service` (closes the reboot gap between the script's `rc down` and `rc up` and during its 2 h retry loop; inactive unit costs nothing).
 - Verified on schulpc: syntax ok; task file via `.scratch/glimmersteig-nightly-art.yml` check 1, live 2, live 0; `list-timers`: next Sat 2026-12-05 01:00:00 CET, service inactive; topgrade_nightly check 1, live 1, live 0, `/etc/topgrade/nightly.conf` REBOOT_WAIT_UNITS has both units. xps13 untouched (flag off there by default).
 - Map details: new section "Glimmersteig nightly art". Reported to "Code: glimmersteig".
-- Noted for glimmersteig: its checkout had uncommitted changes (`art/gen/ai/ledger.json`, `scripts/import-art.ts`) at 07:50; the script skips the night if they remain.
+- Noted for glimmersteig: its checkout had uncommitted changes (`art/gen/ai/ledger.json`, `scripts/import-art.ts`) at 07:50; the script skips the night if they remain. Resolved: glimmersteig committed them (main d39f1b7), tree clean.
 - Next: 12-05 morning, check `~/.local/state/glimmersteig-nightly-art/run.log` (expect "started (try 1)") plus the m11x checks below.
 
 ## 2026-12-04 06:15 to 06:45: m11x fan curve, role `fan_control` (Peter directly: "Fix fancontrol.sh, but be extremely careful, as fancontrol might lead to freezes on the system, go step by step and only make changes permanent, when you checked that m11x keeps functioning. Aim for a temperature setting, where the fans only start around 55-60°. That should be enough to keep them off permanently on low load")
