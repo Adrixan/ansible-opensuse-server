@@ -1,0 +1,46 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Quiet fan curve through the Dell SMM interface (fan_control)
+Documentation=file://{{ fan_control_bin }}
+# a fan state write holds every core for ~1.6 s (SMM): fan-curve writes only on state changes
+
+[Service]
+Type=notify
+NotifyAccess=main
+# console mode loads no module that pulls in dell_smm_hwmon (KDE's old autostart ran "modprobe i8k")
+ExecStartPre=+/usr/sbin/modprobe dell_smm_hwmon
+ExecStart=/usr/bin/python3 -I {{ fan_control_bin }} --on {{ fan_control_on }} --off {{ fan_control_off }} --high {{ fan_control_high }} --high-off {{ fan_control_high_off }} --dwell {{ fan_control_dwell }}
+# also after a crash or a watchdog kill: fan on state 2 (no-op when pwm1 already says so)
+ExecStopPost=/usr/bin/python3 -I {{ fan_control_bin }} --failsafe
+Restart=always
+RestartSec=10
+WatchdogSec=60
+TimeoutStartSec=90
+TimeoutStopSec=30
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
