@@ -39,8 +39,10 @@ if ((n <= ${2:-0})); then echo "Download (curl) error for 'https://download.open
 printf '―― Summary ――\nSystem update: OK\n'
 EOF
   chmod +x "$T/bin/topgrade"
+  printf '#!/usr/bin/env bash\nexit %s\n' "${ZYPPER_NEEDS_REBOOT:-0}" > "$T/bin/zypper"  # 102: a reboot is needed
+  chmod +x "$T/bin/zypper"
 }
-run() { OUT=$(TOPGRADE_NIGHTLY_TEST_ROOT="$T" bash "$wrapper" 2>&1); RC=$?; STATUS=$(cut -d' ' -f2 "$T/var/lib/topgrade-status" 2>/dev/null); }
+run() { OUT=$(TOPGRADE_NIGHTLY_TEST_ROOT="$T" bash "$wrapper" 2>&1); RC=$?; STATUS=$(cut -d' ' -f2 "$T/var/lib/topgrade-status" 2>/dev/null); PENDING=$(cut -d' ' -f3 "$T/var/lib/topgrade-status" 2>/dev/null); }
 calls() { cat "$T/calls/$1" 2>/dev/null || echo 0; }
 check() {  # check <name> <condition...>
   local name=$1; shift
@@ -90,6 +92,25 @@ check "multi-service hook failure: run fails" test "$RC" -eq 1
 check "  failed service line" has 'post hook 80-services: FAILED: transmission-daemon@u not active'
 check "  healthy service line" has 'post hook 80-services: UP_TO_DATE: caddy'
 check "  failure summary" has 'post hook 80-services: failed \(FAILED: 1 of 2 services\)'
+
+# REBOOT stays false in every test (the gate then answers "automatic reboot is off"): never a real reboot
+setup always; mkhook 10-ok 0; echo 'REBOOT_ALWAYS=true' >> "$T/etc/topgrade/nightly.conf"; run
+check "reboot always: run succeeds" test "$RC" -eq 0
+check "  reboot requested" has 'reboot: nightly reboot \(REBOOT_ALWAYS\)'
+check "  reboot pending in the status" test "$PENDING" = yes
+check "  gates still apply" has 'reboot needed, pending: automatic reboot is off'
+
+ZYPPER_NEEDS_REBOOT=102 setup alwaysneeded; mkhook 10-ok 0; echo 'REBOOT_ALWAYS=true' >> "$T/etc/topgrade/nightly.conf"; run
+check "reboot always when an update needs one anyway: no extra line" bash -c '! grep -q "REBOOT_ALWAYS" <<<"$1"' _ "$OUT"
+check "  reboot pending in the status" test "$PENDING" = yes
+
+setup alwayswatched; mkhook 10-ok 0; echo 'REBOOT_ALWAYS=true' >> "$T/etc/topgrade/nightly.conf"
+OUT=$(TOPGRADE_NIGHTLY_WATCHED=1 TOPGRADE_NIGHTLY_TEST_ROOT="$T" bash "$wrapper" 2>&1); RC=$?
+check "reboot always, watched run (update-system): no forced reboot" bash -c '! grep -q "REBOOT_ALWAYS" <<<"$1"' _ "$OUT"
+
+setup alwaysfail; mkhook 40-broken error; echo 'REBOOT_ALWAYS=true' >> "$T/etc/topgrade/nightly.conf"; run
+check "reboot always, failed run: run fails" test "$RC" -eq 1
+check "  no reboot line after a failure" bash -c '! grep -q "reboot: needed" <<<"$1"' _ "$OUT"
 
 echo "$pass passed, $fail failed"
 ((fail == 0))

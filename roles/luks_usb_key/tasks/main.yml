@@ -78,3 +78,19 @@
   register: luks_usb_key_install
   changed_when: "'installed and verified' in luks_usb_key_install.stdout"
   when: not ansible_check_mode
+
+# topgrade_nightly runs it before an unattended reboot (`--key`) and after it (`--post-boot`)
+- name: Install the reboot check
+  ansible.builtin.template:
+    src: luks-usb-key-check.j2
+    dest: /usr/local/sbin/luks-usb-key-check
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Check that the core and every initrd open the root volume
+  ansible.builtin.command: /usr/local/sbin/luks-usb-key-check
+  register: luks_usb_key_check
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode

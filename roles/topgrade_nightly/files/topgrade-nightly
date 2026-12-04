@@ -17,6 +17,8 @@ umask 022
 readonly T=${TOPGRADE_NIGHTLY_TEST_ROOT:-}
 TOPGRADE_BIN=${T:+$T/bin/topgrade}
 readonly TOPGRADE_BIN=${TOPGRADE_BIN:-/usr/bin/topgrade}  # the package, never a stray copy in /usr/local
+ZYPPER_BIN=${T:+$T/bin/zypper}
+readonly ZYPPER_BIN=${ZYPPER_BIN:-zypper}  # tests: a stub that answers needs-rebooting
 readonly CONF=$T/etc/topgrade/nightly.conf
 readonly TOML=$T/etc/topgrade/nightly.toml
 readonly STATE=$T/var/lib/topgrade-nightly
@@ -27,6 +29,7 @@ readonly HOOKS=$T/etc/topgrade            # pre.d/ and post.d/: executables othe
 
 HC_URL=""                 # Healthchecks ping URL; empty disables pings
 REBOOT=false              # reboot when zypper reports it is needed and the run succeeded
+REBOOT_ALWAYS=false       # timer runs reboot every night after a successful run, needed or not (same gates)
 REBOOT_FROM=1             # reboot window start hour (inclusive)
 REBOOT_UNTIL=6            # reboot window end hour (exclusive)
 MIN_FREE_MB=4096          # free space needed on /
@@ -332,9 +335,15 @@ fi
 summary=$(sed -n '/Summary/,$p' "$out" | tail -n 40)
 [[ ${#NOTES[@]} -gt 0 ]] && summary+=$'\n'"$(printf '%s\n' "${NOTES[@]}")"
 needs_reboot=false
-zypper needs-rebooting >/dev/null 2>&1
+"$ZYPPER_BIN" needs-rebooting >/dev/null 2>&1
 [[ $? -eq 102 ]] && needs_reboot=true
 [[ -e $FW_REBOOT_MARK ]] && needs_reboot=true
+# A nightly reboot by default (Peter, 2026-12-04, m11x): only for timer runs; update-system is a person at work.
+if [[ $REBOOT_ALWAYS == true && ${TOPGRADE_NIGHTLY_WATCHED:-} != 1 ]] && ! $needs_reboot; then
+  needs_reboot=true
+  note "reboot: nightly reboot (REBOOT_ALWAYS), no update needs one"
+  summary+=$'\n'"${NOTES[-1]}"
+fi
 if [[ -f $REBOOT_ONCE ]]; then
   needs_reboot=true
   note "reboot: requested once ($(head -n 1 "$REBOOT_ONCE" 2>/dev/null))"
