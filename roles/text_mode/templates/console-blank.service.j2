@@ -1,0 +1,36 @@
+# {{ ansible_managed }}
+# Turns the text console off (VESA powerdown: the panel and its backlight go dark) after
+# {{ text_mode_console_blank_minutes }} min without keyboard input; any key press turns it back on.
+# The blank timer is global kernel state (consoleblank), so one write to tty1 sets it for every VT.
+[Unit]
+Description=Turn the text console off after {{ text_mode_console_blank_minutes }} min idle
+ConditionPathExists=/dev/tty1
+After=systemd-vconsole-setup.service getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/sh -c 'setterm --term linux --blank {{ text_mode_console_blank_minutes }} --powersave powerdown </dev/tty1 >/dev/tty1'
+ExecStop=/usr/bin/sh -c 'setterm --term linux --blank 0 --powersave off </dev/tty1 >/dev/tty1'
+DevicePolicy=closed
+DeviceAllow=/dev/tty1 rw
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_TTY_CONFIG
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

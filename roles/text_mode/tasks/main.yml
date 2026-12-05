@@ -47,3 +47,58 @@
       environment:
         XDG_RUNTIME_DIR: "/run/user/{{ lookup('pipe', 'id -u ' + text_mode_user) }}"
       when: not ansible_check_mode
+
+- name: Check the console blank interval
+  ansible.builtin.assert:
+    that:
+      - text_mode_console_blank_minutes | int == text_mode_console_blank_minutes | float
+      - text_mode_console_blank_minutes | int >= 0
+      - text_mode_console_blank_minutes | int <= 60
+    fail_msg: text_mode_console_blank_minutes must be a whole number of minutes from 0 to 60
+    quiet: true
+
+- name: Console screen off after idle
+  when: text_mode_console_blank_minutes | int > 0
+  block:
+    - name: Install the console blank unit
+      ansible.builtin.template:
+        src: console-blank.service.j2
+        dest: /etc/systemd/system/console-blank.service
+        owner: root
+        group: root
+        mode: '0644'
+      register: text_mode_console_blank_unit
+
+    - name: Enable the console blank unit and apply the interval now
+      ansible.builtin.systemd_service:
+        name: console-blank.service
+        enabled: true
+        state: "{{ 'restarted' if text_mode_console_blank_unit is changed else 'started' }}"
+        daemon_reload: "{{ text_mode_console_blank_unit is changed }}"
+      when: not (ansible_check_mode and text_mode_console_blank_unit is changed)
+
+- name: Console screen blanking off
+  when: text_mode_console_blank_minutes | int == 0
+  block:
+    - name: Look for a console blank unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/console-blank.service
+      register: text_mode_console_blank_stat
+
+    - name: Stop and disable the console blank unit (resets the interval to never)
+      ansible.builtin.systemd_service:
+        name: console-blank.service
+        enabled: false
+        state: stopped
+      when: text_mode_console_blank_stat.stat.exists
+
+    - name: Remove the console blank unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/console-blank.service
+        state: absent
+      register: text_mode_console_blank_removed
+
+    - name: Reload systemd after removing the unit
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: text_mode_console_blank_removed is changed
