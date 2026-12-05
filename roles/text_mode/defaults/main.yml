@@ -5,3 +5,7 @@
 text_mode_user: "{{ target_user | default('Adrixan') }}"
 text_mode_zotero: true
 text_mode_zotero_flatpak: org.zotero.Zotero
+# Console screen off after this many minutes without keyboard input (1 to 60, setterm --blank);
+# a key press wakes it. 0 leaves the kernel default (never blank) and removes the unit.
+# Only the console: suspend, hibernate and lid handling stay untouched.
+text_mode_console_blank_minutes: 0
