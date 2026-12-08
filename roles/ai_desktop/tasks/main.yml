@@ -39,3 +39,7 @@
 - name: Include OpenCode CLI installation and auto-update tasks
   ansible.builtin.include_tasks: opencode_cli.yml
   when: enable_opencode_cli | default(true) | bool
+
+- name: Include GitHub Copilot CLI installation and update tasks (cpx)
+  ansible.builtin.include_tasks: copilot_cli.yml
+  when: enable_copilot_cli | default(false) | bool

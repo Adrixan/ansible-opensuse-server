@@ -34,7 +34,7 @@
   ansible.builtin.file:
     path: "/etc/topgrade/post.d/40-{{ item }}"
     state: absent
-  loop: "{{ ['claude-code', 'opencode', 'antigravity-cli'] | difference(ai_desktop_update_hooks) }}"
+  loop: "{{ ['claude-code', 'opencode', 'antigravity-cli', 'copilot'] | difference(ai_desktop_update_hooks) }}"
 
 - name: Stop and disable the retired per-tool update timers
   ansible.builtin.systemd_service:

@@ -1,0 +1,81 @@
+---
+# GitHub Copilot CLI for cpx (helperscripts; Peter, 2026-12-08: schulpc and xps13, m11x stays without).
+# npm package in the user prefix ~/.local; ai-tool-update installs and updates it (newest release past the
+# cooldown, npm audit plus osv-scanner gate, never downgrades); the topgrade-nightly post hook 40-copilot
+# runs the same nightly. State in ~/.copilot (login, sessions) is never synced or backed up.
+
+- name: Read the Node.js version (the Copilot CLI needs Node {{ copilot_cli_node_min_major }}+)
+  ansible.builtin.command:
+    argv: [node, --version]
+  register: copilot_cli_node_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse an install on a Node.js that is missing or too old
+  ansible.builtin.assert:
+    that:
+      - copilot_cli_node_version.rc == 0
+      - (copilot_cli_node_version.stdout | regex_search('\d+') | default('0', true) | int) >= copilot_cli_node_min_major | int
+    fail_msg: "Copilot CLI needs Node.js {{ copilot_cli_node_min_major }}+, found '{{ copilot_cli_node_version.stdout | default('none') }}'"
+    quiet: true
+
+- name: Install osv-scanner for the audit gate of ai-tool-update
+  ansible.builtin.package:
+    name: osv-scanner
+    state: present
+
+- name: Install or update the Copilot CLI now (newest release past the cooldown, audit gate)
+  ansible.builtin.command:
+    argv: >-
+      {{ [ai_desktop_tool_update_script, 'copilot', claude_code_cooldown_hours | string]
+         + (['--check'] if ansible_check_mode else []) }}
+  become: true
+  become_user: "{{ ai_desktop_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ai_desktop_user_uid }}"
+    PATH: "{{ ai_desktop_user_home }}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+  check_mode: false
+  register: copilot_cli_update
+  changed_when: "'CHANGED:' in copilot_cli_update.stdout"
+  # In check mode the helper runs with --check, but only once it is actually on disk
+  when: not (ansible_check_mode and ai_desktop_tool_update_helper.changed)
+
+- name: Check the Copilot state directory
+  ansible.builtin.stat:
+    path: "{{ copilot_cli_state_dir }}"
+  register: copilot_cli_state
+
+- name: Keep the Copilot state directory private (login and session history)
+  ansible.builtin.file:
+    path: "{{ copilot_cli_state_dir }}"
+    state: directory
+    owner: "{{ ai_desktop_user }}"
+    mode: '0700'
+  when: copilot_cli_state.stat.isdir | default(false)
+
+- name: Check the Copilot config file
+  ansible.builtin.stat:
+    path: "{{ copilot_cli_state_dir }}/config.json"
+  register: copilot_cli_config
+
+- name: Keep the Copilot config file private
+  ansible.builtin.file:
+    path: "{{ copilot_cli_state_dir }}/config.json"
+    owner: "{{ ai_desktop_user }}"
+    mode: '0600'
+  when: copilot_cli_config.stat.isreg | default(false)
+
+- name: Check for the cpx script in the helperscripts clone
+  ansible.builtin.stat:
+    path: "{{ copilot_cli_cpx_source }}"
+  register: copilot_cli_cpx
+
+- name: Link cpx into ~/.local/bin (only where helperscripts is cloned)
+  ansible.builtin.file:
+    src: "{{ copilot_cli_cpx_source }}"
+    dest: "{{ ai_desktop_user_home }}/.local/bin/cpx"
+    state: link
+  become: true
+  become_user: "{{ ai_desktop_user }}"
+  when: copilot_cli_cpx.stat.exists
