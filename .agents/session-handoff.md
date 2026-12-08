@@ -6,6 +6,7 @@
 - schulpc: check 2 changes, live 3 (helper, hook, an unrelated agy update), live 0; hand-made 1.0.122 adopted, hook UP_TO_DATE. xps13 (awake, sudo -n): live 8 (Copilot, cpx link, hook, pending CLI updates), live 0; copilot 1.0.122, cpx 2.0.0, hook UP_TO_DATE; `~/.copilot` not created yet there.
 - Map details "cpx and Copilot Fusion" updated (backup `.scratch/WORKSTATION-details.md.bak-20261208-copilot`); AGENTS.md convention line added. Reported to helperscripts-79.
 - Next: the helperscripts session runs `cpx doctor` on xps13 after yadm-sync-all. Branch `feat/copilot-cli` merged (delete when convenient). Nothing needs Peter.
+- Session stopped by the Greeter 2026-12-08 after this work; nothing in flight, master clean and pushed (7c6cfb6 plus this note). No decision pending from Peter.
 
 ## 2026-12-05 12:45 to 13:05: m11x screen off after 2 min idle (Greeter brief; Peter: "Have m11x turn off the screen after a 2 minute timeout, in a way it turns back on, when I press a key")
 - m11x state: text console since the 12-05 04:00 nightly reboot (multi-user.target, no display manager, getty on tty1, i915 LVDS-1, consoleblank 0). So the kernel console blank timer is the mechanism; no GRUB change (cmdline untouched).
