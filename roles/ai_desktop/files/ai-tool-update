@@ -3,15 +3,16 @@
 # <hours> old (supply-chain cooldown; Peter, 2026-11-20: "latest + 24 h everywhere"). Never downgrades.
 # Called by the topgrade-nightly post hooks of ai_desktop (consolidation C5, 2026-11-28), which replaced
 # the per-tool update timers, and by hand.
-# Usage: ai-tool-update <claude-code|opencode|antigravity-cli> <hours> [--check]
-# Prints one line: UP_TO_DATE, WAIT (newest release still in the cooldown), CHANGED; exit 1 on errors.
+# Usage: ai-tool-update <claude-code|opencode|antigravity-cli|copilot> <hours> [--check]
+# Prints one line: UP_TO_DATE, WAIT (newest release still in the cooldown), CHANGED, HELD (audit findings,
+# exit 1); exit 1 on errors.
 set -euo pipefail
 
 readonly HELPER=/usr/local/libexec/release-past-cooldown
 readonly SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
 
 [[ $# -ge 2 && $# -le 3 && $2 =~ ^[0-9]+$ && ${3:---check} == --check ]] || {
-  echo "usage: ai-tool-update <claude-code|opencode|antigravity-cli> <hours> [--check]" >&2
+  echo "usage: ai-tool-update <claude-code|opencode|antigravity-cli|copilot> <hours> [--check]" >&2
   exit 2
 }
 tool=$1 hours=$2 check=${3:-}
@@ -69,6 +70,50 @@ antigravity-cli)
   now=$("$bin" --version 2>/dev/null | first_semver)
   [[ $now == "$target" ]] || { echo "ERROR: agy reports '$now' after updating to $target (manifest moved on?)" >&2; exit 1; }
   echo "CHANGED: agy $installed -> $target"
+  ;;
+copilot)
+  # GitHub Copilot CLI (used by cpx): npm package in the user prefix ~/.local, so no sudo and no root-owned copy.
+  # npm installs never update themselves; this is the only update path (cpx passes --no-auto-update).
+  # Audit gate: npm audit and osv-scanner on a lockfile of exactly the target release; findings keep the
+  # installed release (HELD, exit 1, so the nightly reports it).
+  pkg=@github/copilot prefix=$HOME/.local bin=$HOME/.local/bin/copilot installed=
+  if [[ -e $bin ]]; then
+    installed=$("$bin" --version 2>/dev/null | first_semver)
+    [[ $installed =~ $SEMVER ]] || { echo "ERROR: cannot read the version of $bin" >&2; exit 1; }
+  fi
+  target=$(python3 -I "$HELPER" npm "$pkg" "$hours") \
+    || { echo "ERROR: no Copilot CLI release past the ${hours} h cooldown found, ${installed:-nothing} kept" >&2; exit 1; }
+  [[ $target =~ $SEMVER ]] || { echo "ERROR: unexpected Copilot CLI version '$target'" >&2; exit 1; }
+  if [[ -n $installed ]] && ! newer "$target" "$installed"; then echo "UP_TO_DATE: copilot $installed"; exit 0; fi
+  command -v osv-scanner >/dev/null || { echo "ERROR: osv-scanner missing, copilot $target not audited" >&2; exit 1; }
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmp"' EXIT
+  printf '{"name":"copilot-audit","private":true}\n' >"$tmp/package.json"
+  (cd "$tmp" && npm install "$pkg@$target" --package-lock-only --ignore-scripts --no-fund --no-audit >/dev/null 2>&1) \
+    || { echo "ERROR: npm cannot resolve $pkg@$target" >&2; exit 1; }
+  # npm audit exits 1 on findings and on errors alike: only the JSON report tells them apart
+  findings=$(cd "$tmp" && { npm audit --json 2>/dev/null || true; } \
+    | python3 -Ic 'import json,sys; print(json.load(sys.stdin)["metadata"]["vulnerabilities"]["total"])') \
+    || { echo "ERROR: npm audit failed for copilot $target" >&2; exit 1; }
+  if ((findings > 0)); then
+    echo "HELD: copilot $target kept back, npm audit reports $findings advisories; ${installed:-nothing} stays"
+    exit 1
+  fi
+  rc=0
+  osv-scanner scan source --lockfile "$tmp/package-lock.json" >/dev/null 2>&1 || rc=$?
+  case $rc in
+  0) ;;
+  1) echo "HELD: copilot $target kept back, osv-scanner reports advisories; ${installed:-nothing} stays"; exit 1 ;;
+  *) echo "ERROR: osv-scanner failed ($rc) for copilot $target" >&2; exit 1 ;;
+  esac
+  if [[ -n $check ]]; then
+    if [[ -n $installed ]]; then echo "CHANGED: would upgrade copilot $installed -> $target"; else echo "CHANGED: would install copilot $target"; fi
+    exit 0
+  fi
+  npm install -g --prefix "$prefix" "$pkg@$target" --no-fund --no-audit >/dev/null
+  now=$("$bin" --version 2>/dev/null | first_semver)
+  [[ $now == "$target" ]] || { echo "ERROR: copilot reports '$now' after installing $target" >&2; exit 1; }
+  if [[ -n $installed ]]; then echo "CHANGED: copilot $installed -> $target"; else echo "CHANGED: copilot installed $target"; fi
   ;;
 *)
   echo "unknown tool: $tool" >&2

@@ -12,6 +12,8 @@ claude_desktop_remove: false   # true: uninstall an existing Claude Desktop (app
 enable_claude_code: true
 enable_antigravity_cli: true
 enable_opencode_cli: true
+# GitHub Copilot CLI for cpx (Peter, 2026-12-08): on per host (schulpc, xps13); m11x stays without
+enable_copilot_cli: false
 
 # Claude Desktop (official Anthropic signed apt repository, unpacked into /opt)
 claude_desktop_repo_url: "https://downloads.claude.ai/claude-desktop/apt/stable"
@@ -56,12 +58,18 @@ opencode_cli_bin: "{{ ai_desktop_user_home }}/.opencode/bin/opencode"
 opencode_cli_remove_npm_global: true
 opencode_restart_stale_server_script: /usr/local/bin/opencode-restart-stale-server
 
+# GitHub Copilot CLI (npm @github/copilot in ~/.local, installed and updated only by ai-tool-update)
+copilot_cli_node_min_major: 22
+copilot_cli_state_dir: "{{ ai_desktop_user_home }}/.copilot"
+copilot_cli_cpx_source: "{{ ai_desktop_user_home }}/code/helperscripts/cpx/cpx"
+
 # Nightly update path (consolidation C5, Peter 2026-11-28): topgrade-nightly post hooks run
 # ai-tool-update for these CLIs with the claude_code_cooldown_hours cooldown; the old per-tool timers go
 ai_desktop_tool_update_script: /usr/local/bin/ai-tool-update
 ai_desktop_update_hooks: "{{ (['claude-code'] if enable_claude_code | default(true) | bool else [])
                              + (['opencode'] if enable_opencode_cli | default(true) | bool else [])
-                             + (['antigravity-cli'] if enable_antigravity_cli | default(true) | bool else []) }}"
+                             + (['antigravity-cli'] if enable_antigravity_cli | default(true) | bool else [])
+                             + (['copilot'] if enable_copilot_cli | default(false) | bool else []) }}"
 ai_desktop_retired_update_units: [claude-code-update, opencode-cli-update, antigravity-cli-update]
 
 # Antigravity Desktop (GUI) removed everywhere (Peter, 2026-11-28); the CLI `agy` and ~/.gemini stay.
