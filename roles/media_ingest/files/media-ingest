@@ -1,0 +1,120 @@
+#!/bin/bash
+# Managed by Ansible (role media_ingest), changes are overwritten.
+# media-ingest: move finished files from the inbox folders to the OneDrive media library.
+# rclone move uploads each file, checks the hash (QuickXorHash) and only then deletes the local copy.
+# Empty subfolders are pruned after the minimum age. Never rclone sync, never a remote delete. Normally started by media-ingest.timer; by hand:
+# `sudo systemctl start media-ingest` (pings and logs as usual) or `media-ingest` as the owner (no pings).
+# Settings: /etc/media-ingest/media-ingest.conf. Exit codes: 0 ok or nothing to do, 1 upload errors or low space,
+# 2 bad settings.
+set -uo pipefail
+
+CONF=/etc/media-ingest/media-ingest.conf
+if [ -z "${MEDIA_INGEST_INBOX:-}" ] && [ -r "$CONF" ]; then
+  # shellcheck source=/dev/null
+  . "$CONF"
+fi
+for v in MEDIA_INGEST_INBOX MEDIA_INGEST_FOLDERS MEDIA_INGEST_CONFIG MEDIA_INGEST_REMOTE MEDIA_INGEST_DEST \
+         MEDIA_INGEST_FILTER MEDIA_INGEST_MIN_AGE MEDIA_INGEST_CACHE; do
+  if [ -z "${!v:-}" ]; then echo "media-ingest: $v is not set ($CONF)" >&2; exit 2; fi
+done
+HC_URL=${HC_URL:-}
+MIN_FREE_GB=${MEDIA_INGEST_MIN_FREE_GB:-0}
+read -r -a FOLDERS <<<"$MEDIA_INGEST_FOLDERS"
+
+log() { printf '%s\n' "$*"; }
+ping_hc() {  # ping_hc <suffix|""> <body>
+  [ -n "$HC_URL" ] || return 0
+  curl -fsS -m 15 --retry 3 -o /dev/null --data-binary "${2:-}" "${HC_URL}${1:+/$1}" || log "healthcheck ping failed"
+}
+# Empty subfolders go once they have been untouched for the minimum age (a folder just created for a copy stays);
+# the section folders themselves always stay.
+prune_dirs() {
+  local f
+  for f in "${FOLDERS[@]}"; do
+    find "$MEDIA_INGEST_INBOX/$f" -mindepth 1 -depth -type d ! -name '.*' -empty -mmin "+${MEDIA_INGEST_MIN_AGE%m}" \
+      -delete 2>/dev/null || true
+  done
+}
+make_folders() {
+  local f
+  for f in "${FOLDERS[@]}"; do mkdir -p "$MEDIA_INGEST_INBOX/$f" || return 1; done
+}
+
+mkdir -p "$MEDIA_INGEST_CACHE"
+exec 9>"$MEDIA_INGEST_CACHE/lock"
+if ! flock -n 9; then
+  log "another media-ingest run is active; nothing to do"
+  exit 0
+fi
+
+if ! make_folders; then
+  log "cannot create the inbox folders below $MEDIA_INGEST_INBOX"
+  ping_hc fail "media-ingest: cannot create the inbox folders"
+  exit 1
+fi
+
+if ! grep -qxF "$MEDIA_INGEST_REMOTE:" < <(rclone listremotes --config "$MEDIA_INGEST_CONFIG" 2>/dev/null); then
+  log "WAIT remote $MEDIA_INGEST_REMOTE: is not configured yet; run media-ingest-auth as the owner (see its header)"
+  ping_hc log "waiting for authorization: remote $MEDIA_INGEST_REMOTE: not configured"
+  exit 0
+fi
+
+# Local pre-check with the same filter, no API call: is any file ready?
+if ! ready=$(rclone lsf -R --files-only --filter-from "$MEDIA_INGEST_FILTER" --min-age "$MEDIA_INGEST_MIN_AGE" \
+             --config /dev/null "$MEDIA_INGEST_INBOX" 2>&1); then
+  log "cannot list the inbox: $ready"
+  ping_hc fail "media-ingest: cannot list the inbox"
+  exit 1
+fi
+if [ -z "$ready" ]; then
+  prune_dirs
+  log "nothing to move"
+  ping_hc "" "nothing to move"
+  exit 0
+fi
+
+ping_hc start ""
+# shellcheck disable=SC2054  # "modtime,ascending" is one rclone value
+args=(move "$MEDIA_INGEST_INBOX" "$MEDIA_INGEST_REMOTE:$MEDIA_INGEST_DEST"
+  --config "$MEDIA_INGEST_CONFIG" --cache-dir "$MEDIA_INGEST_CACHE/rclone"
+  --filter-from "$MEDIA_INGEST_FILTER" --min-age "$MEDIA_INGEST_MIN_AGE"
+  --transfers "${MEDIA_INGEST_TRANSFERS:-2}" --checkers "${MEDIA_INGEST_CHECKERS:-4}"
+  --tpslimit "${MEDIA_INGEST_TPSLIMIT:-4}" --onedrive-chunk-size "${MEDIA_INGEST_CHUNK_SIZE:-100M}"
+  --retries 3 --retries-sleep 30s --low-level-retries 10 --order-by modtime,ascending
+  --log-level INFO --stats 5m --stats-one-line --stats-log-level NOTICE)
+[ -n "${MEDIA_INGEST_BWLIMIT:-}" ] && args+=(--bwlimit "$MEDIA_INGEST_BWLIMIT")
+[ "${MEDIA_INGEST_ON_CONFLICT:-overwrite}" = refuse ] && args+=(--immutable)
+[ "${MEDIA_INGEST_NO_VERSIONS:-false}" = true ] && args+=(--onedrive-no-versions)
+
+out=$(mktemp "$MEDIA_INGEST_CACHE/run.XXXXXX") || exit 1
+trap 'rm -f "$out"' EXIT
+rclone "${args[@]}" 2>&1 | tee "$out"
+rc=${PIPESTATUS[0]}
+prune_dirs
+
+moved=$(grep -c ': Deleted$' "$out")
+errors=$(grep -cE 'ERROR :|CRITICAL:' "$out")
+transferred=$(sed -nE 's/^.*NOTICE: +([0-9.]+ [KMGTP]?i?B) \/ .*$/\1/p' "$out" | tail -n 1)
+summary="moved $moved file(s), ${transferred:-0 B} uploaded, $errors error line(s), rclone exit $rc"
+
+free=""
+if about=$(rclone about "$MEDIA_INGEST_REMOTE:" --json --config "$MEDIA_INGEST_CONFIG" 2>/dev/null); then
+  free=$(printf '%s' "$about" | sed -n 's/.*"free": *\([0-9]*\).*/\1/p')
+fi
+if [ -n "$free" ]; then
+  summary="$summary; free $((free / 1024 / 1024 / 1024)) GiB"
+fi
+log "$summary"
+
+# Error lines without paths: titles stay in the journal, the ping carries only the reasons.
+reasons=$(grep -E 'ERROR :|CRITICAL:' "$out" | sed -E 's/^.*(ERROR :|CRITICAL:) ([^:]*: )?//' | sort | uniq -c | sort -rn | head -n 5)
+if [ "$rc" -ne 0 ]; then
+  ping_hc fail "$summary"$'\n'"$reasons"
+  exit 1
+fi
+if [ -n "$free" ] && [ "$MIN_FREE_GB" -gt 0 ] && [ "$free" -lt $((MIN_FREE_GB * 1024 * 1024 * 1024)) ]; then
+  ping_hc fail "LOW SPACE on the media library (below $MIN_FREE_GB GiB): $summary"
+  exit 1
+fi
+ping_hc "" "$summary"
+exit 0

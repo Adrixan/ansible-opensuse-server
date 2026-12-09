@@ -291,3 +291,9 @@
         name: filebrowser
       when: enable_filebrowser | default(false) | bool
       tags: [filebrowser]
+
+    - name: Include media_ingest role
+      ansible.builtin.include_role:
+        name: media_ingest
+      when: enable_media_ingest | default(false) | bool
+      tags: [media_ingest]

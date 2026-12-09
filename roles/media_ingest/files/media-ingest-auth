@@ -1,0 +1,38 @@
+#!/bin/bash
+# Managed by Ansible (role media_ingest), changes are overwritten.
+# media-ingest-auth: sign the media library's Microsoft account in for media-ingest (run as the inbox owner).
+# The token stays on this machine (0600 config of its own). The browser can be on another device: forward
+# rclone's login port over SSH and open the printed http://127.0.0.1:53682/auth?... link there, e.g.
+#   ssh -t -L 53682:127.0.0.1:53682 <this host> media-ingest-auth
+# Sign in as the media account (not a personal one) and accept the permissions. For a OneDrive Personal account
+# choose "OneDrive Personal or Business" and the one drive offered. Run it again to renew an expired login.
+set -euo pipefail
+
+CONF_FILE=/etc/media-ingest/media-ingest.conf
+# shellcheck source=/dev/null
+. "$CONF_FILE"
+: "${MEDIA_INGEST_CONFIG:?}" "${MEDIA_INGEST_REMOTE:?}" "${MEDIA_INGEST_ACCESS_SCOPES:?}" "${MEDIA_INGEST_DEST:?}"
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "run this as the inbox owner, not as root" >&2
+  exit 2
+fi
+umask 077
+mkdir -p "$(dirname "$MEDIA_INGEST_CONFIG")"
+touch "$MEDIA_INGEST_CONFIG"
+chmod 600 "$MEDIA_INGEST_CONFIG"
+
+if grep -qxF "$MEDIA_INGEST_REMOTE:" < <(rclone listremotes --config "$MEDIA_INGEST_CONFIG"); then
+  echo "Remote $MEDIA_INGEST_REMOTE: exists; renewing its login."
+  rclone config reconnect "$MEDIA_INGEST_REMOTE:" --config "$MEDIA_INGEST_CONFIG"
+else
+  rclone config create "$MEDIA_INGEST_REMOTE" onedrive access_scopes="$MEDIA_INGEST_ACCESS_SCOPES" \
+    config_is_local=true --config "$MEDIA_INGEST_CONFIG"
+fi
+
+echo
+echo "Check (account, quota, top folders):"
+rclone about "$MEDIA_INGEST_REMOTE:" --config "$MEDIA_INGEST_CONFIG"
+rclone lsf --dirs-only --max-depth 1 "$MEDIA_INGEST_REMOTE:" --config "$MEDIA_INGEST_CONFIG"
+rclone mkdir "$MEDIA_INGEST_REMOTE:$MEDIA_INGEST_DEST" --config "$MEDIA_INGEST_CONFIG"
+echo "Done. The next media-ingest run (every 15 minutes) uploads into $MEDIA_INGEST_REMOTE:$MEDIA_INGEST_DEST."

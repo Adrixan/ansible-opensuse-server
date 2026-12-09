@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Upload the media inbox to OneDrive ({{ media_ingest_schedule }})
+
+[Timer]
+OnCalendar={{ media_ingest_schedule }}
+RandomizedDelaySec=60
+Persistent=false
+
+[Install]
+WantedBy=timers.target
