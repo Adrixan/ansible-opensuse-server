@@ -1,0 +1,10 @@
+---
+- name: Reload the user systemd manager
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    scope: user
+  become: true
+  become_user: "{{ github_cli_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ github_cli_user_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ github_cli_user_uid }}/bus"

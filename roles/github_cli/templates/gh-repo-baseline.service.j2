@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+[Unit]
+Description=GitHub security baseline for every owned repository (gh-repo-baseline apply --all)
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=GH_REPO_BASELINE_CONFIG={{ github_cli_baseline_config }}
+Environment=CODE_DIR=%h/code
+Environment=GH_PROMPT_DISABLED=1
+Environment=GH_NO_UPDATE_NOTIFIER=1
+ExecStart=/usr/local/bin/gh-repo-baseline apply --all
+TimeoutStartSec=30min
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.config/gh %h/.cache %h/.local/state

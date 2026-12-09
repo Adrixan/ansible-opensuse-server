@@ -69,6 +69,13 @@
       when: enable_cli_tools | default(false) | bool
       tags: [cli_tools]
 
+    # gh, the gh-secure extension and the GitHub security baseline helper (timer on one machine)
+    - name: Include github_cli role
+      ansible.builtin.include_role:
+        name: github_cli
+      when: enable_github_cli | default(false) | bool
+      tags: [github_cli]
+
     # ai_desktop installs the harness binaries (Claude Code, agy, OpenCode) that ai_workstation configures
     - name: Include ai_desktop role
       ansible.builtin.include_role:
