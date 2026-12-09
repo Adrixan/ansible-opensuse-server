@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Daily GitHub security baseline for every owned repository
+
+[Timer]
+OnCalendar={{ github_cli_baseline_on_calendar }}
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

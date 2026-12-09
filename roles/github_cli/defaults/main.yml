@@ -1,0 +1,21 @@
+---
+# github_cli: GitHub CLI, the gh-secure extension and the repository security baseline (Peter, 2026-12-09:
+# "Enable this [gh secure] for all my existing github repository and make it the default for newly created ones").
+github_cli_user: "{{ target_user | default('Adrixan') }}"
+github_cli_user_home: "{{ target_user_home | default('/home/' + github_cli_user) }}"
+github_cli_user_uid: "{{ target_user_uid | default(1000) }}"
+
+# Git-based (script) extensions, kept on the newest commit past the cooldown by gh-extension-sync and marked
+# pinned so `gh extension upgrade --all` (topgrade github_cli_extensions) cannot skip the cooldown.
+github_cli_extensions:
+  - GitHubSecurityLab/gh-secure
+github_cli_cooldown_hours: 24
+# topgrade-nightly post hook that runs the same sync nightly (needs the topgrade_nightly role on the host)
+github_cli_nightly_hook: true
+
+# Daily `gh-repo-baseline apply --all` (user timer): applies the baseline to every repository the gh login
+# owns, new ones included. One machine only (needs the gh login): true in schulpc's hosts file.
+github_cli_baseline_timer: false
+github_cli_baseline_on_calendar: "*-*-* 06:41"
+# Private config with exclusions (client repos) and per-repo ruleset opt-outs; never in this public repo
+github_cli_baseline_config: "{{ github_cli_user_home }}/sync/ai/gh-repo-baseline.json"

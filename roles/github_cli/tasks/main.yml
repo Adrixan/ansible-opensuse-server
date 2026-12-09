@@ -1,0 +1,130 @@
+---
+# github_cli: gh, the gh-secure extension (latest past the cooldown, pinned against `gh extension upgrade`),
+# gh-repo-baseline and, on one machine, its daily timer that keeps every owned repository on the baseline.
+- name: Check the github_cli settings
+  ansible.builtin.assert:
+    that:
+      - github_cli_cooldown_hours | int >= 24
+      - github_cli_extensions | select('match', '^[A-Za-z0-9_.-]+/gh-[A-Za-z0-9_.-]+$') | list | length == github_cli_extensions | length
+      - github_cli_baseline_config is match('^/')
+    fail_msg: "github_cli needs a cooldown of 24 h or more, extensions as OWNER/gh-NAME and an absolute config path"
+    quiet: true
+
+- name: Install the GitHub CLI and git
+  community.general.zypper:
+    name: [gh, git]
+    state: present
+
+- name: Install the extension sync and the baseline helper
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [gh-extension-sync, gh-repo-baseline]
+  register: github_cli_helpers
+
+- name: Install or update the gh extensions (newest commit past the cooldown, never downgraded)
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/usr/local/bin/gh-extension-sync', item, github_cli_cooldown_hours | string]
+         + (['--check'] if ansible_check_mode else []) }}
+  become: true
+  become_user: "{{ github_cli_user }}"
+  environment:
+    HOME: "{{ github_cli_user_home }}"
+  loop: "{{ github_cli_extensions }}"
+  check_mode: false
+  register: github_cli_ext_sync
+  changed_when: github_cli_ext_sync.stdout is match('^(CHANGED|INSTALLED):')
+  # In check mode the helper runs with --check, but only once it is actually on disk
+  when: not (ansible_check_mode and github_cli_helpers.changed)
+
+- name: Create the topgrade post hook directory
+  ansible.builtin.file:
+    path: /etc/topgrade/post.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: github_cli_nightly_hook | bool and (github_cli_extensions | length > 0)
+
+- name: Install the topgrade-nightly post hook for the gh extensions
+  ansible.builtin.template:
+    src: hook-post-gh-extensions.j2
+    dest: /etc/topgrade/post.d/45-gh-extensions
+    owner: root
+    group: root
+    mode: '0755'
+  when: github_cli_nightly_hook | bool and (github_cli_extensions | length > 0)
+
+- name: Remove the post hook when it is off
+  ansible.builtin.file:
+    path: /etc/topgrade/post.d/45-gh-extensions
+    state: absent
+  when: not (github_cli_nightly_hook | bool and (github_cli_extensions | length > 0))
+
+- name: Create the user systemd folder
+  ansible.builtin.file:
+    path: "{{ github_cli_user_home }}/.config/systemd/user"
+    state: directory
+    owner: "{{ github_cli_user }}"
+    group: "{{ github_cli_user }}"
+    mode: '0755'
+  when: github_cli_baseline_timer | bool
+
+- name: Install the baseline service and timer
+  ansible.builtin.template:
+    src: "gh-repo-baseline.{{ item }}.j2"
+    dest: "{{ github_cli_user_home }}/.config/systemd/user/gh-repo-baseline.{{ item }}"
+    owner: "{{ github_cli_user }}"
+    group: "{{ github_cli_user }}"
+    mode: '0644'
+  loop: [service, timer]
+  when: github_cli_baseline_timer | bool
+  notify: Reload the user systemd manager
+
+- name: Flush the systemd reload before enabling the timer
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the daily baseline timer
+  ansible.builtin.systemd_service:
+    name: gh-repo-baseline.timer
+    scope: user
+    enabled: true
+    state: started
+  become: true
+  become_user: "{{ github_cli_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ github_cli_user_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ github_cli_user_uid }}/bus"
+  # In check mode the unit file is not on disk yet
+  when: github_cli_baseline_timer | bool and not ansible_check_mode
+
+- name: Check for a baseline timer on a machine where it is off
+  ansible.builtin.stat:
+    path: "{{ github_cli_user_home }}/.config/systemd/user/gh-repo-baseline.timer"
+  register: github_cli_timer_unit
+  when: not (github_cli_baseline_timer | bool)
+
+- name: Stop the baseline timer where it is off
+  ansible.builtin.systemd_service:
+    name: gh-repo-baseline.timer
+    scope: user
+    enabled: false
+    state: stopped
+  become: true
+  become_user: "{{ github_cli_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ github_cli_user_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ github_cli_user_uid }}/bus"
+  when: not (github_cli_baseline_timer | bool) and github_cli_timer_unit.stat.exists
+
+- name: Remove the baseline units where the timer is off
+  ansible.builtin.file:
+    path: "{{ github_cli_user_home }}/.config/systemd/user/gh-repo-baseline.{{ item }}"
+    state: absent
+  loop: [service, timer]
+  when: not (github_cli_baseline_timer | bool)
+  notify: Reload the user systemd manager

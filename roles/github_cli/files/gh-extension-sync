@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# gh-extension-sync: install or update a git-based (script) GitHub CLI extension to the newest commit of its
+# default branch that is at least COOLDOWN_HOURS old, never downgrading, and mark it pinned the way
+# `gh extension install --pin` does (.pin-<sha>), so `gh extension upgrade --all` (topgrade's
+# github_cli_extensions step) leaves it alone and the cooldown holds.
+#
+# Usage: gh-extension-sync OWNER/gh-NAME COOLDOWN_HOURS [--check]
+# Output: one report line in the topgrade-nightly format: `INSTALLED: <name> <sha>`, `CHANGED: <name> <old> -> <new>`,
+#   `UP_TO_DATE: <name> <sha>`, `HELD: <name> <reason>` (exit 1); with --check `CHANGED: would ...` (nothing changed).
+# Cooldown basis: the commit date of the default branch tip (a squash or merge on GitHub sets it).
+set -euo pipefail
+
+repo="${1:-}" hours="${2:-}" check="${3:-}"
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/gh-[A-Za-z0-9_.-]+$ ]] || { echo "usage: gh-extension-sync OWNER/gh-NAME HOURS [--check]" >&2; exit 2; }
+[[ "$hours" =~ ^[0-9]+$ ]] || { echo "gh-extension-sync: cooldown hours must be a number" >&2; exit 2; }
+[[ -z "$check" || "$check" == --check ]] || { echo "gh-extension-sync: unknown argument $check" >&2; exit 2; }
+name="${repo#*/}"
+dir="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/${name}"
+url="${GH_EXTENSION_SYNC_URL_BASE:-https://github.com}/${repo}.git"  # override for tests only
+short() { printf '%s' "${1:0:12}"; }
+
+if [[ ! -d "$dir/.git" ]]; then
+    [[ -e "$dir" ]] && { echo "HELD: ${name} $dir exists but is not a git checkout (binary extension?)"; exit 1; }
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    git clone --quiet --no-checkout "$url" "$work/repo"
+    target="$(git -C "$work/repo" rev-list -1 --before="${hours} hours ago" origin/HEAD)"
+    [[ -n "$target" ]] || { echo "HELD: ${name} no commit older than ${hours} h"; exit 1; }
+    if [[ "$check" == --check ]]; then echo "CHANGED: would install ${name} $(short "$target")"; exit 0; fi
+    git -C "$work/repo" checkout --quiet --detach "$target"
+    [[ -x "$work/repo/$name" ]] || { echo "HELD: ${name} $name is not an executable script at $(short "$target")"; exit 1; }
+    : > "$work/repo/.pin-$target"
+    mkdir -p "$(dirname "$dir")"
+    mv "$work/repo" "$dir"
+    echo "INSTALLED: ${name} $(short "$target")"
+    exit 0
+fi
+
+git -C "$dir" remote set-url origin "$url"
+git -C "$dir" fetch --quiet origin
+git -C "$dir" remote set-head origin --auto >/dev/null
+target="$(git -C "$dir" rev-list -1 --before="${hours} hours ago" origin/HEAD)"
+current="$(git -C "$dir" rev-parse HEAD)"
+[[ -n "$target" ]] || { echo "HELD: ${name} no commit older than ${hours} h"; exit 1; }
+pin_ok() { [[ -e "$dir/.pin-$1" ]] && [[ "$(find "$dir" -maxdepth 1 -name '.pin-*' | wc -l)" -eq 1 ]]; }
+
+if [[ "$current" == "$target" ]] || git -C "$dir" merge-base --is-ancestor "$target" "$current"; then
+    # Same commit, or the checkout is newer (never downgraded): keep it, make sure the pin marks it
+    if ! pin_ok "$current"; then
+        if [[ "$check" == --check ]]; then echo "CHANGED: would update ${name} pin $(short "$current")"; exit 0; fi
+        find "$dir" -maxdepth 1 -name '.pin-*' -delete
+        : > "$dir/.pin-$current"
+        echo "CHANGED: ${name} pin $(short "$current")"
+        exit 0
+    fi
+    echo "UP_TO_DATE: ${name} $(short "$current")"
+    exit 0
+fi
+if ! git -C "$dir" merge-base --is-ancestor "$current" "$target"; then
+    echo "HELD: ${name} history rewritten upstream ($(short "$current") is not an ancestor of $(short "$target")): review by hand"
+    exit 1
+fi
+if [[ "$check" == --check ]]; then echo "CHANGED: would update ${name} $(short "$current") -> $(short "$target")"; exit 0; fi
+[[ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ]] || { echo "HELD: ${name} local changes in $dir"; exit 1; }
+git -C "$dir" checkout --quiet --detach "$target"
+find "$dir" -maxdepth 1 -name '.pin-*' -delete
+: > "$dir/.pin-$target"
+echo "CHANGED: ${name} $(short "$current") -> $(short "$target")"

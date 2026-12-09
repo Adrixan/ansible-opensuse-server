@@ -1,0 +1,337 @@
+#!/usr/bin/python3 -I
+"""gh-repo-baseline: GitHub security baseline for the repositories an account owns.
+
+The five settings of the GitHub Security Lab's `gh secure`, without its branch protection (that one requires
+reviewed pull requests, which would lock out a single committer who pushes to the default branch):
+
+  ruleset          repository ruleset "baseline: default branch": blocks force pushes and deletion of the
+                   default branch; no required reviews, no status checks, no bypass list
+  pvr              private vulnerability reporting                      (public repositories only)
+  secret_scanning  secret scanning plus push protection                 (public repositories only)
+  dependabot       Dependabot alerts plus Dependabot security updates   (all repositories, free)
+  codeql           CodeQL default setup, when GitHub detects a language (public repositories only)
+
+Private repositories of a personal account get Dependabot and the ruleset only: secret scanning, push
+protection and code scanning need GitHub Secret Protection / Code Security, which personal accounts cannot
+buy, and private vulnerability reporting is for public repositories.
+
+Skipped: archived repositories, forks, repositories listed under "exclude" in the config, and repositories
+whose clone under CODE_DIR is a client repository (claude-client-init denials in .claude/settings*.json).
+
+Config (JSON, optional): $GH_REPO_BASELINE_CONFIG or ~/sync/ai/gh-repo-baseline.json
+  {"exclude": {"<repo>": "<reason>"}, "no_ruleset": {"<repo>": "<reason>"}}
+
+Usage:
+  gh-repo-baseline status [--all | REPO ...] [--json]
+  gh-repo-baseline apply  [--all | REPO ...] [--dry-run] [--json]
+Exit: 0 all compliant (or applied), 1 a setting failed or drift remains, 2 usage or config error.
+Needs `gh` logged in with the `repo` scope; every call goes through `gh api`.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+RULESET_NAME = "baseline: default branch"
+RULESET_BODY: dict[str, Any] = {
+    "name": RULESET_NAME,
+    "target": "branch",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+    "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}],
+}
+FEATURES = ("ruleset", "pvr", "secret_scanning", "dependabot", "codeql")
+PUBLIC_ONLY = {"pvr", "secret_scanning", "codeql"}
+CLIENT_MARKERS = ("deniedMcpServers", "disableClaudeAiConnectors")
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(f"HTTP {status}: {message}")
+        self.status = status
+        self.message = message
+
+
+def api(path: str, method: str = "GET", body: Any = None) -> tuple[int, Any]:
+    """Call `gh api`; returns (status, parsed JSON or None). Raises ApiError on 4xx/5xx."""
+    args = ["gh", "api", "-i", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: gh-repo-baseline",
+            "--method", method, path]
+    if body is not None:
+        args += ["--input", "-"]
+    p = subprocess.run(args, input=json.dumps(body) if body is not None else None, capture_output=True, text=True,
+                       check=False)
+    head, _, payload = p.stdout.replace("\r\n", "\n").partition("\n\n")
+    status = 0
+    first = head.split("\n", 1)[0]
+    parts = first.split()
+    if len(parts) >= 2 and parts[1].isdigit():
+        status = int(parts[1])
+    data: Any = None
+    if payload.strip():
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            data = payload.strip()
+    if status == 0:
+        raise ApiError(0, (p.stderr or "gh api failed").strip()[:300])
+    if status >= 400:
+        msg = data.get("message", "") if isinstance(data, dict) else str(data or p.stderr).strip()
+        raise ApiError(status, str(msg)[:300])
+    return status, data
+
+
+def gh_json(args: list[str]) -> Any:
+    p = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    if p.returncode != 0:
+        raise ApiError(0, (p.stderr or "gh failed").strip()[:300])
+    return json.loads(p.stdout)
+
+
+@dataclass
+class RepoResult:
+    name: str
+    visibility: str = ""
+    skipped: str = ""
+    before: dict[str, str] = field(default_factory=dict)
+    after: dict[str, str] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+
+def load_config() -> dict[str, dict[str, str]]:
+    path = Path(os.environ.get("GH_REPO_BASELINE_CONFIG", str(Path.home() / "sync/ai/gh-repo-baseline.json")))
+    if not path.exists():
+        return {"exclude": {}, "no_ruleset": {}}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise SystemExit(f"gh-repo-baseline: unreadable config {path}: {e}") from e
+    cfg: dict[str, dict[str, str]] = {}
+    for key in ("exclude", "no_ruleset"):
+        val = raw.get(key, {})
+        if not isinstance(val, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in val.items()):
+            print(f"gh-repo-baseline: config {path}: '{key}' must map repository names to reasons", file=sys.stderr)
+            raise SystemExit(2)
+        cfg[key] = val
+    return cfg
+
+
+def client_repos(owner: str) -> set[str]:
+    """Repositories of `owner` whose clone under CODE_DIR carries claude-client-init denials."""
+    found: set[str] = set()
+    code = Path(os.environ.get("CODE_DIR", str(Path.home() / "code")))
+    if not code.is_dir():
+        return found
+    for d in code.iterdir():
+        settings = [d / ".claude/settings.json", d / ".claude/settings.local.json"]
+        if not (d / ".git").exists() or not any(s.exists() for s in settings):
+            continue
+        text = " ".join(s.read_text(encoding="utf-8", errors="replace") for s in settings if s.exists())
+        if not any(m in text for m in CLIENT_MARKERS):
+            continue
+        p = subprocess.run(["git", "-C", str(d), "remote", "get-url", "origin"], capture_output=True, text=True,
+                           check=False)
+        url = p.stdout.strip().removesuffix(".git")
+        prefix_ssh, prefix_https = f"git@github.com:{owner}/", f"https://github.com/{owner}/"
+        for prefix in (prefix_ssh, prefix_https):
+            if url.lower().startswith(prefix.lower()):
+                found.add(url[len(prefix):].lower())
+    return found
+
+
+def read_state(full: str, info: dict[str, Any]) -> dict[str, str]:
+    """Current state per feature: on, off, n/a (not offered for this repository) or error text."""
+    st: dict[str, str] = {}
+    public = not info["private"]
+    try:
+        _, rulesets = api(f"repos/{full}/rulesets?includes_parents=false&per_page=100")
+        match = [r for r in (rulesets or []) if r.get("name") == RULESET_NAME]
+        if not match:
+            st["ruleset"] = "off"
+        else:
+            _, rs = api(f"repos/{full}/rulesets/{match[0]['id']}")
+            same = (rs.get("enforcement") == "active" and not rs.get("bypass_actors")
+                    and sorted(r["type"] for r in rs.get("rules", [])) == ["deletion", "non_fast_forward"]
+                    and rs.get("conditions", {}).get("ref_name", {}).get("include") == ["~DEFAULT_BRANCH"])
+            st["ruleset"] = "on" if same else f"drift:{match[0]['id']}"
+    except ApiError as e:
+        st["ruleset"] = "n/a" if e.status in (403, 404) and info["private"] else f"error {e}"
+    if public:
+        try:
+            _, pvr = api(f"repos/{full}/private-vulnerability-reporting")
+            st["pvr"] = "on" if pvr and pvr.get("enabled") else "off"
+        except ApiError as e:
+            st["pvr"] = f"error {e}"
+        sa = info.get("security_and_analysis") or {}
+        ss = (sa.get("secret_scanning") or {}).get("status") == "enabled"
+        pp = (sa.get("secret_scanning_push_protection") or {}).get("status") == "enabled"
+        st["secret_scanning"] = "on" if ss and pp else ("partial" if ss or pp else "off")
+        try:
+            _, cs = api(f"repos/{full}/code-scanning/default-setup")
+            if cs.get("state") == "configured":
+                st["codeql"] = "on"
+            elif not cs.get("languages"):
+                st["codeql"] = "n/a"  # nothing CodeQL can analyse
+            else:
+                st["codeql"] = "off"
+        except ApiError as e:
+            st["codeql"] = f"error {e}"
+    else:
+        for f in PUBLIC_ONLY:
+            st[f] = "n/a"
+    try:
+        api(f"repos/{full}/vulnerability-alerts")
+        alerts = True
+    except ApiError as e:
+        if e.status != 404:
+            st["dependabot"] = f"error {e}"
+        alerts = False
+    if "dependabot" not in st:
+        try:
+            _, fixes = api(f"repos/{full}/automated-security-fixes")
+            updates = bool(fixes and fixes.get("enabled"))
+        except ApiError:
+            updates = False
+        st["dependabot"] = "on" if alerts and updates else ("partial" if alerts or updates else "off")
+    return st
+
+
+def apply_feature(full: str, feature: str, state: str) -> None:
+    if feature == "ruleset":
+        if state.startswith("drift:"):
+            api(f"repos/{full}/rulesets/{state.split(':', 1)[1]}", "PUT", RULESET_BODY)
+        else:
+            api(f"repos/{full}/rulesets", "POST", RULESET_BODY)
+    elif feature == "pvr":
+        api(f"repos/{full}/private-vulnerability-reporting", "PUT")
+    elif feature == "secret_scanning":
+        api(f"repos/{full}", "PATCH", {"security_and_analysis": {
+            "secret_scanning": {"status": "enabled"}, "secret_scanning_push_protection": {"status": "enabled"}}})
+    elif feature == "dependabot":
+        api(f"repos/{full}/vulnerability-alerts", "PUT")
+        api(f"repos/{full}/automated-security-fixes", "PUT")
+    elif feature == "codeql":
+        api(f"repos/{full}/code-scanning/default-setup", "PATCH", {"state": "configured", "query_suite": "default"})
+
+
+def wanted(feature: str, name: str, cfg: dict[str, dict[str, str]]) -> bool:
+    return not (feature == "ruleset" and name.lower() in {k.lower() for k in cfg["no_ruleset"]})
+
+
+def process(full: str, info: dict[str, Any], cfg: dict[str, dict[str, str]], mode: str) -> RepoResult:
+    name = info["name"]
+    res = RepoResult(name=name, visibility="private" if info["private"] else "public")
+    res.before = read_state(full, info)
+    res.after = dict(res.before)
+    for f in FEATURES:
+        if not wanted(f, name, cfg):
+            res.after[f] = res.before[f] = f"excluded ({res.before[f]})" if res.before[f] != "off" else "excluded"
+            continue
+        cur = res.before[f]
+        if cur in ("on", "n/a"):
+            continue
+        if cur.startswith("error"):
+            res.errors.append(f"{f}: {cur}")
+            continue
+        if mode == "status":
+            continue
+        if mode == "dry-run":
+            res.after[f] = "would enable"
+            continue
+        try:
+            apply_feature(full, f, cur)
+            res.after[f] = "enabled"
+        except ApiError as e:
+            if f == "ruleset" and info["private"] and e.status == 403 and "upgrade" in e.message.lower():
+                res.after[f] = "n/a (plan)"  # GitHub Free: rulesets on private repositories need GitHub Pro
+                continue
+            res.after[f] = f"failed {e}"
+            res.errors.append(f"{f}: {e}")
+    return res
+
+
+def compliant(res: RepoResult) -> bool:
+    return not res.skipped and all(
+        v in ("on", "n/a", "n/a (plan)", "enabled", "would enable") or v.startswith("excluded")
+        for v in res.after.values()
+    ) and not res.errors
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="gh-repo-baseline", description=__doc__.split("\n\n", 1)[0])
+    ap.add_argument("command", choices=["status", "apply"])
+    ap.add_argument("repos", nargs="*", help="repository names (owner taken from the gh login)")
+    ap.add_argument("--all", action="store_true", help="every repository the account owns")
+    ap.add_argument("--dry-run", action="store_true", help="apply: show what would change")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    a = ap.parse_args(argv)
+    if bool(a.repos) == a.all:
+        ap.error("give repository names or --all")
+    cfg = load_config()
+    try:
+        owner = gh_json(["api", "user"])["login"]
+        if a.all:
+            listing = gh_json(["api", "--paginate", "--slurp", "user/repos?affiliation=owner&per_page=100"])
+            infos = [r for page in listing for r in page]
+        else:
+            infos = [api(f"repos/{owner}/{r}")[1] for r in a.repos]
+    except ApiError as e:
+        print(f"gh-repo-baseline: {e}", file=sys.stderr)
+        return 2
+    clients = client_repos(owner)
+    excluded = {k.lower(): v for k, v in cfg["exclude"].items()}
+    mode = a.command if a.command == "status" else ("dry-run" if a.dry_run else "apply")
+    results: list[RepoResult] = []
+    for info in sorted(infos, key=lambda r: (r["private"], r["name"].lower())):
+        name, low = info["name"], info["name"].lower()
+        res = RepoResult(name=name, visibility="private" if info["private"] else "public")
+        if info["owner"]["login"].lower() != owner.lower():
+            res.skipped = "not owned by the account"
+        elif info.get("archived"):
+            res.skipped = "archived (read-only)"
+        elif info.get("fork"):
+            res.skipped = "fork"
+        elif low in excluded:
+            res.skipped = f"excluded: {excluded[low]}"
+        elif low in clients:
+            res.skipped = "client repository (claude-client-init)"
+        if res.skipped:
+            results.append(res)
+            continue
+        try:
+            full_info = api(f"repos/{info['full_name']}")[1]  # security_and_analysis is only on the single GET
+        except ApiError as e:
+            res.errors.append(f"read: {e}")
+            results.append(res)
+            continue
+        results.append(process(info["full_name"], full_info, cfg, mode))
+    bad = [r for r in results if not r.skipped and not compliant(r)]
+    if a.json:
+        print(json.dumps([r.__dict__ for r in results], indent=1))
+    else:
+        cols = ["repo", "vis", *FEATURES]
+        rows = []
+        for r in results:
+            if r.skipped:
+                rows.append([r.name, r.visibility, f"skipped: {r.skipped}"])
+            else:
+                rows.append([r.name, r.visibility, *(r.after.get(f, "") for f in FEATURES)])
+        print("\t".join(cols))
+        for row in rows:
+            print("\t".join(row))
+        for r in results:
+            for err in r.errors:
+                print(f"ERROR {r.name}: {err}", file=sys.stderr)
+        done = sum(1 for r in results if not r.skipped)
+        print(f"# {done} checked, {len(results) - done} skipped, {len(bad)} not compliant", file=sys.stderr)
+    return 1 if bad and mode != "dry-run" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

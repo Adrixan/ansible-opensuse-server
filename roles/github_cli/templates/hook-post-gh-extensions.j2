@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# topgrade-nightly post hook (github_cli): gh extensions of {{ github_cli_user }} to the newest commit past
+# {{ github_cli_cooldown_hours }} h, never downgraded. One report line per extension; a HELD or failed sync
+# fails the hook (a note in the run summary), the other hooks still run.
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+home=$(getent passwd {{ github_cli_user | quote }} | cut -d: -f6) || exit 1
+rc=0
+{% for ext in github_cli_extensions %}
+runuser -u {{ github_cli_user | quote }} -- env HOME="$home" PATH="/usr/local/bin:/usr/bin:/bin" \
+  timeout 5m /usr/local/bin/gh-extension-sync {{ ext | quote }} {{ github_cli_cooldown_hours }} || rc=1
+{% endfor %}
+exit "$rc"
