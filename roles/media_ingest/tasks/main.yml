@@ -1,0 +1,98 @@
+---
+# media_ingest: inbox folders plus a timer that moves ready files to the OneDrive media library (defaults/main.yml).
+- name: Check the media inbox settings
+  ansible.builtin.assert:
+    that:
+      - media_ingest_user | length > 0
+      - media_ingest_inbox is match('^/')
+      - media_ingest_config_dir is match('^/')
+      - media_ingest_folders | length > 0
+      - media_ingest_folders | select('match', '^[A-Za-z0-9 _-]+$') | list | length == media_ingest_folders | length
+      - media_ingest_min_age is match('^[0-9]+m$')
+      - media_ingest_on_conflict in ['overwrite', 'refuse']
+      - media_ingest_remote is match('^[A-Za-z0-9_-]+$')
+      - media_ingest_dest is match('^[^/][^:]*$')
+    fail_msg: >-
+      media_ingest needs media_ingest_user, absolute paths, simple folder names, media_ingest_min_age in minutes
+      (e.g. 15m) and media_ingest_on_conflict overwrite or refuse
+
+- name: Install rclone
+  community.general.zypper:
+    name: rclone
+    state: present
+
+- name: Create the inbox and the rclone config folder
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ media_ingest_user }}"
+    group: "{{ media_ingest_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ media_ingest_inbox }}", mode: '0755' }
+    - { path: "{{ media_ingest_config_dir }}", mode: '0700' }
+
+- name: Create the inbox folders
+  ansible.builtin.file:
+    path: "{{ media_ingest_inbox }}/{{ item }}"
+    state: directory
+    owner: "{{ media_ingest_user }}"
+    group: "{{ media_ingest_group }}"
+    mode: '0755'
+  loop: "{{ media_ingest_folders }}"
+
+- name: Create the settings folder
+  ansible.builtin.file:
+    path: /etc/media-ingest
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Write the settings and the upload filter
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/media-ingest/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [media-ingest.conf, filter.txt]
+
+- name: Write the Healthchecks ping URL (root only, read by systemd)
+  ansible.builtin.copy:
+    dest: /etc/media-ingest/hc.env
+    owner: root
+    group: root
+    mode: '0600'
+    content: "HC_URL={{ media_ingest_hc_url }}\n"
+  no_log: true
+  when: media_ingest_hc_url | length > 0
+
+- name: Install media-ingest and media-ingest-auth
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [media-ingest, media-ingest-auth]
+
+- name: Install the media-ingest units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [media-ingest.service, media-ingest.timer]
+  notify: Reload systemd for media-ingest
+
+- name: Apply a pending systemd reload
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the media-ingest timer
+  ansible.builtin.systemd_service:
+    name: media-ingest.timer
+    enabled: true
+    state: started
+  when: not ansible_check_mode

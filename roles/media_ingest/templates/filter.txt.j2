@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+# rclone filter for media-ingest: first match wins. Note that rclone applies filters (and --min-age) to the
+# destination listing too, so a remote file younger than the minimum age counts as absent.
+{% for p in media_ingest_excludes %}
+- {{ p }}
+{% endfor %}
+{% for f in media_ingest_folders %}
++ /{{ f }}/**
+{% endfor %}
+- **

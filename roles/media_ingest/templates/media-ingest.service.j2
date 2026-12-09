@@ -1,0 +1,51 @@
+# {{ ansible_managed }}
+# One media-ingest run as {{ media_ingest_user }}: moves ready files from {{ media_ingest_inbox }} to
+# {{ media_ingest_remote }}:{{ media_ingest_dest }} (OneDrive). Started by media-ingest.timer.
+[Unit]
+Description=Move finished media from the inbox to the OneDrive media library
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ media_ingest_user }}
+Group={{ media_ingest_group }}
+UMask=0022
+EnvironmentFile=/etc/media-ingest/media-ingest.conf
+EnvironmentFile=-/etc/media-ingest/hc.env
+Environment=HOME={{ media_ingest_home }}
+ExecStart=/usr/local/bin/media-ingest
+TimeoutStartSec={{ media_ingest_timeout }}
+CacheDirectory=media-ingest
+CacheDirectoryMode=0700
+MemoryMax={{ media_ingest_memory_max }}
+CPUQuota={{ media_ingest_cpu_quota }}
+Nice=10
+IOSchedulingClass=idle
+
+# Sandbox: read-only system; /home is an empty tmpfs with only the inbox and the rclone config bound in
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths={{ media_ingest_inbox }} {{ media_ingest_config_dir }}
+InaccessiblePaths=-/run/user
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
