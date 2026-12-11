@@ -24,6 +24,10 @@
   loop: "{{ ssh_hardening_obsolete_dropins }}"
   notify: Reload sshd
 
+- name: Replace an experimental hybrid host key
+  ansible.builtin.include_tasks: hostkey_mldsa.yml
+  when: ssh_hardening_hybrid_hostkey | bool
+
 - name: Check the complete sshd configuration
   ansible.builtin.command: /usr/sbin/sshd -t
   changed_when: false
