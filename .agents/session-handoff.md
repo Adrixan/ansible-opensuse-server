@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-11 17:35 to 22:45: post-quantum phase 2 stage A (brief from the pqtransit session; Peter's "Go" given directly here after the classifier refused the peer-relayed go)
+- Work in yadm, the pqtransit repo and two hosting accounts, nothing in this repo: shared Ed25519 key `~/.ssh/id_ed25519` created, added to the yadm archive, the yadm `authorized_keys` and before every `id_rsa` in `~/.ssh/config`; GitHub upload; appended on both web hosting accounts. VPS part handed to a new "Code: vps-maintenance" session. Full report: pqtransit `.agents/session-handoff.md`.
+- Lesson: `ssh -o IdentitiesOnly=yes -i <key>` does not isolate a key when `~/.ssh/config` names IdentityFiles; verify with the `Server accepts key:` line of `ssh -v`.
+- Open here: xps13 when awake (`yadm-sync-all`, `-e enable_ssh_hardening=true`, pin its hybrid key, `-e enable_github_cli=true`). Stage B (RSA cutover) waits for xps13, the phone and the VPS report.
+
 ## 2026-12-11 16:00 to 16:40: post-quantum SSH phases 1a and 1b (rc code brief from the pqtransit session; Peter approved 1a and 1b only)
 - 1a (yadm, not this repo): `~/.ssh/config` starts with `Host *` `KexAlgorithms ^mlkem768x25519-sha256`, `WarnWeakCrypto yes`; ends with a `Match exec` that moves `ssh-mldsa44-ed25519` first only for hosts whose hybrid host key is pinned in the shared known_hosts (the openSUSE crypto-policy ranks it last; a global preference breaks 10.6 hosts with an unpinned hybrid key, tested). Synced to schulpc and m11x.
 - 1b, merge c4a334d: role `ssh_hardening` `tasks/hostkey_mldsa.yml` (flag `ssh_hardening_hybrid_hostkey`, default true): on OpenSSH 10.6+ an ML-DSA hybrid host key in the experimental 10.4/10.5 format (sshd 10.6 refuses it) is moved aside as `*.experimental`, `ssh-keygen -A` creates the final key, handler reloads sshd. schulpc and m11x: check, live (3 changed), live 0; keyscan serves the hybrid key, keys pinned in the shared known_hosts; logins between them now use ML-KEM plus the hybrid host key.
