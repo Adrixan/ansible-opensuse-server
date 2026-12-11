@@ -11,3 +11,8 @@ ssh_hardening_tcp_forwarding: local
 ssh_hardening_obsolete_dropins:
   - 10-key-only.conf
   - 99-hardened.conf
+
+# Hybrid post-quantum host key ssh-mldsa44-ed25519 (OpenSSH 10.6+): move a key left in the
+# experimental 10.4/10.5 format aside and create the final one (tasks/hostkey_mldsa.yml).
+ssh_hardening_hybrid_hostkey: true
+ssh_hardening_mldsa_key: /etc/ssh/ssh_host_mldsa44_ed25519_key

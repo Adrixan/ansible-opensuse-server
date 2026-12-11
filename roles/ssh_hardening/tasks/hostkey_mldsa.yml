@@ -1,0 +1,42 @@
+---
+# Hybrid post-quantum host key (ssh-mldsa44-ed25519, OpenSSH 10.6 or later).
+# OpenSSH 10.4/10.5 wrote this key in an experimental format whose public key
+# starts with "ssh-mldsa44-ed25519@openssh.com"; sshd 10.6 refuses to load it
+# ("unknown or unsupported key type") and the 10.6 release notes say such keys
+# must be regenerated. The old files are kept as *.experimental, then
+# ssh-keygen -A creates the final key. Ed25519 and the other host keys stay.
+# Clients use the new key only once it is pinned in the shared known_hosts.
+- name: Read the OpenSSH version
+  ansible.builtin.command: ssh -V
+  register: ssh_hardening_ssh_version
+  changed_when: false
+  check_mode: false
+
+- name: Handle the hybrid host key on OpenSSH 10.6 or later
+  vars:
+    _openssh_release: >-
+      {{ ssh_hardening_ssh_version.stderr | regex_search('(?<=^OpenSSH_)[0-9]+[.][0-9]+') }}
+  when: _openssh_release is version('10.6', '>=')
+  block:
+    - name: Read the hybrid host public key
+      ansible.builtin.slurp:
+        src: "{{ ssh_hardening_mldsa_key }}.pub"
+      register: ssh_hardening_mldsa_pub
+      failed_when: false
+
+    - name: Move a hybrid host key in the experimental format aside
+      ansible.builtin.command:
+        cmd: mv -f -- {{ item }} {{ item }}.experimental
+        removes: "{{ item }}"
+      loop:
+        - "{{ ssh_hardening_mldsa_key }}"
+        - "{{ ssh_hardening_mldsa_key }}.pub"
+      when:
+        - ssh_hardening_mldsa_pub.content is defined
+        - (ssh_hardening_mldsa_pub.content | b64decode).startswith('ssh-mldsa44-ed25519@openssh.com ')
+
+    - name: Create missing default host keys (ssh-mldsa44-ed25519 included)
+      ansible.builtin.command: ssh-keygen -A
+      register: ssh_hardening_keygen
+      changed_when: ssh_hardening_keygen.stdout | length > 0
+      notify: Reload sshd
