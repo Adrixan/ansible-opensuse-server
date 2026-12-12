@@ -1,5 +1,11 @@
 # Session Handoff State
 
+## 2026-12-12 09:00 to 10:30: post-quantum phases 1c and 4 transition (brief from the pqtransit session; Peter chose them there)
+- Merge 5c3dadc, role `ssh_hardening`: `tasks/pq_sshd.yml` + `templates/05-pq.conf.j2` (`ssh_hardening_pq_phase` transition/final/off: post-quantum key exchange only, hybrid and Ed25519 host keys; final also limits user keys), `tasks/tunnel_pq.yml` (`TUNNEL_POST_QUANTUM=true` drop-in for a hand-installed `cloudflared.service`, handler restarts the tunnel). OpenSSH version now read in `main.yml`.
+- schulpc and m11x: check, live, live 0 (m11x run as a transient system unit because the tunnel restart cuts tunnel sessions); post-quantum logins OK, classic key exchange refused, tunnels on X25519MLKEM768 only. Before: 30 days of sshd logs had no login without post-quantum key exchange.
+- yadm b55215e: `termux-ssh` writes the same policy into the phone's sshd config on every `on` and starts cloudflared strict; not live until the phone pulls and restarts termux-ssh.
+- Open when awake: xps13 (tunnel flapping first, then the role detached, github_cli, Konsole list, zypper dup) and the phone. The id_rsa cleanup and the final phase wait for the pqtransit session's signal.
+
 ## 2026-12-12 07:35 to 08:30: media_ingest FTPS uploads resumable (same brief)
 - Found live: the target FRITZ!Box cuts every FTPS data connection after about 2 minutes (both directions, rclone/Go TLS and curl/OpenSSL alike; packets stop being acked, the dead session then holds a slot of its client limit for minutes: "421" / "first record does not look like a TLS handshake"). rclone's FTP backend cannot resume, so files above about 400 MB never arrived.
 - Branch `fix/media-ingest-ftps-resume`: the FTPS leg now uploads per file with curl (`-C -`, APPE) across connections to `<name>.media-ingest-partial`, a resumed upload is read back and compared (cmp) before RNFR/RNTO; an existing server file is never overwritten; MFMT sets the file time (best effort). Login in a 0600 curl config inside the run's work dir (escaped, never on argv). rclone still lists for the size check, now with `--files-from-raw` of the run's ready list (rclone applied `--min-age` to the server side, where fresh uploads looked young).
