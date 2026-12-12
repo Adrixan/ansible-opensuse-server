@@ -3,6 +3,7 @@
 ## 2026-12-12 07:45 to 08:20: post-quantum phase 2 completed for this domain (brief from the pqtransit session; Peter's go for the RSA cutover given here directly)
 - xps13: yadm synced, `ssh_hardening` check, live, live 0; its hybrid host key needed crypto-policies 20250714-8.1 (xps13 had -7.1 from missed updates), updated that package and reloaded sshd; key pinned. `-e enable_github_cli=true` on xps13 still not run (it went to sleep again; its cloudflared tunnel flaps: edge-closed loops).
 - Shared Ed25519 key on all four devices; RSA no longer accepted by the workstations, the phone and both web hosting accounts; `IdentityFile id_rsa` kept only for htpc, htpc-ui and the giefing hosts. Report: pqtransit `.agents/session-handoff.md`.
+- GitHub: yadm f03827e `Host github.com` uses only id_ed25519 (verified schulpc, m11x, phone).
 - Open on xps13 when awake: the `github_cli` run, its Konsole ssh list (`.scratch/konsole_ssh.py`), a full `zypper dup` (it lags behind), a look at the tunnel flapping.
 
 ## 2026-12-12 05:00 to 05:45: media_ingest second target FTPS (rc code brief from the Greeter via the htpc-setup session)
