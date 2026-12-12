@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-12 07:45 to 08:20: post-quantum phase 2 completed for this domain (brief from the pqtransit session; Peter's go for the RSA cutover given here directly)
+- xps13: yadm synced, `ssh_hardening` check, live, live 0; its hybrid host key needed crypto-policies 20250714-8.1 (xps13 had -7.1 from missed updates), updated that package and reloaded sshd; key pinned. `-e enable_github_cli=true` on xps13 still not run (it went to sleep again; its cloudflared tunnel flaps: edge-closed loops).
+- Shared Ed25519 key on all four devices; RSA no longer accepted by the workstations, the phone and both web hosting accounts; `IdentityFile id_rsa` kept only for htpc, htpc-ui and the giefing hosts. Report: pqtransit `.agents/session-handoff.md`.
+- Open on xps13 when awake: the `github_cli` run, its Konsole ssh list (`.scratch/konsole_ssh.py`), a full `zypper dup` (it lags behind), a look at the tunnel flapping.
+
 ## 2026-12-12 05:00 to 05:45: media_ingest second target FTPS (rc code brief from the Greeter via the htpc-setup session)
 - Branch `feat/media-ingest-ftps`: each inbox folder is copied to OneDrive and, with `media_ingest_ftps_enabled`, to an FTPS share (explicit TLS, server certificate pinned from `media_ingest_ftps_ca_src`; `--ca-cert` only on FTPS commands, it replaces the system CAs). Then `rclone check --one-way --match` per target (hash on OneDrive, size on FTPS); only files matched on BOTH are deleted locally (`rclone delete --files-from-raw`). A failing target is reported to Healthchecks, the files stay and are retried on the next run; the other target is not blocked.
 - `media_ingest_folder_map` maps inbox folders to remote folder names (asserted `^[A-Za-z0-9_-]+$`). FTPS host, port, user in `/etc/media-ingest/ftps.env`, password as systemd credential `/etc/media-ingest/ftps-password` (both root 0600, no_log; the password holds shell-special characters, so it is never sourced); without a login the run keeps files locally (OneDrive only).
