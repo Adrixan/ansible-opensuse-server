@@ -1,0 +1,22 @@
+---
+# Post-quantum sshd policy (pqtransit phase 4). Needs the OpenSSH version from hostkey_mldsa.yml;
+# the hybrid host key is listed only on OpenSSH 10.6 or later and only when its file exists.
+- name: Check for the hybrid host key
+  ansible.builtin.stat:
+    path: "{{ ssh_hardening_mldsa_key }}"
+  register: ssh_hardening_mldsa_stat
+
+- name: Install the post-quantum sshd drop-in
+  vars:
+    _openssh_release: >-
+      {{ ssh_hardening_ssh_version.stderr | regex_search('(?<=^OpenSSH_)[0-9]+[.][0-9]+') }}
+    ssh_hardening_pq_mldsa: >-
+      {{ (_openssh_release is version('10.6', '>=')) and ssh_hardening_mldsa_stat.stat.exists }}
+  ansible.builtin.template:
+    src: 05-pq.conf.j2
+    dest: /etc/ssh/sshd_config.d/05-pq.conf
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload sshd

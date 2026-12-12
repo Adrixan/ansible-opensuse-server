@@ -5,7 +5,8 @@
     that:
       - ssh_hardening_allow_users | length > 0
       - ssh_hardening_tcp_forwarding in ['yes', 'no', 'local', 'remote', 'all']
-    fail_msg: "ssh_hardening_allow_users must not be empty; ssh_hardening_tcp_forwarding must be yes, no, local, remote or all"
+      - ssh_hardening_pq_phase in ['off', 'transition', 'final']
+    fail_msg: "ssh_hardening_allow_users must not be empty; ssh_hardening_tcp_forwarding must be yes, no, local, remote or all; ssh_hardening_pq_phase off, transition or final"
 
 - name: Install the SSH baseline drop-in
   ansible.builtin.template:
@@ -24,9 +25,23 @@
   loop: "{{ ssh_hardening_obsolete_dropins }}"
   notify: Reload sshd
 
+- name: Read the OpenSSH version
+  ansible.builtin.command: ssh -V
+  register: ssh_hardening_ssh_version
+  changed_when: false
+  check_mode: false
+
 - name: Replace an experimental hybrid host key
   ansible.builtin.include_tasks: hostkey_mldsa.yml
   when: ssh_hardening_hybrid_hostkey | bool
+
+- name: Install the post-quantum sshd policy
+  ansible.builtin.include_tasks: pq_sshd.yml
+  when: ssh_hardening_pq_phase in ['transition', 'final']
+
+- name: Make the Cloudflare tunnel strictly post-quantum
+  ansible.builtin.include_tasks: tunnel_pq.yml
+  when: ssh_hardening_tunnel_post_quantum | bool
 
 - name: Check the complete sshd configuration
   ansible.builtin.command: /usr/sbin/sshd -t
