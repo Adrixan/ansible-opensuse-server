@@ -3,3 +3,11 @@
   ansible.builtin.systemd:
     name: sshd
     state: reloaded
+
+# Restarting the tunnel drops SSH sessions that run through it; run the role on a remote machine
+# detached (systemd-run), not inside a tunnel session.
+- name: Restart cloudflared
+  ansible.builtin.systemd:
+    name: cloudflared
+    state: restarted
+    daemon_reload: true

@@ -16,3 +16,11 @@ ssh_hardening_obsolete_dropins:
 # experimental 10.4/10.5 format aside and create the final one (tasks/hostkey_mldsa.yml).
 ssh_hardening_hybrid_hostkey: true
 ssh_hardening_mldsa_key: /etc/ssh/ssh_host_mldsa44_ed25519_key
+
+# Post-quantum sshd policy (pqtransit phase 4, tasks/pq_sshd.yml): off, transition (post-quantum key
+# exchange only, hybrid and Ed25519 host keys) or final (also only hybrid and Ed25519 user keys).
+ssh_hardening_pq_phase: transition
+
+# Strict post-quantum Cloudflare tunnel (pqtransit phase 1c, tasks/tunnel_pq.yml): TUNNEL_POST_QUANTUM
+# for a hand-installed cloudflared.service.
+ssh_hardening_tunnel_post_quantum: true

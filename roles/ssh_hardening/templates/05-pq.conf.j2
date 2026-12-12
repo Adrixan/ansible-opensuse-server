@@ -1,0 +1,17 @@
+# Post-quantum sshd policy, phase {{ ssh_hardening_pq_phase }} (role ssh_hardening, tasks/pq_sshd.yml;
+# source: pqtransit integration/ansible/05-pq.conf.j2). Sorts before 10-hardening.conf and the
+# distribution crypto-policies drop-in: the first value wins.
+# transition: post-quantum key exchange only, hybrid and Ed25519 host keys.
+# final: additionally only hybrid and Ed25519 user keys and host key algorithms.
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+{% if ssh_hardening_pq_mldsa %}
+HostKey {{ ssh_hardening_mldsa_key }}
+{% endif %}
+HostKey /etc/ssh/ssh_host_ed25519_key
+{% if ssh_hardening_pq_mldsa %}
+WarnWeakCrypto yes
+{% endif %}
+{% if ssh_hardening_pq_phase == "final" %}
+PubkeyAcceptedAlgorithms {{ 'ssh-mldsa44-ed25519,' if ssh_hardening_pq_mldsa else '' }}ssh-ed25519
+HostKeyAlgorithms {{ 'ssh-mldsa44-ed25519,' if ssh_hardening_pq_mldsa else '' }}ssh-ed25519
+{% endif %}

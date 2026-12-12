@@ -1,0 +1,31 @@
+---
+# Strict post-quantum Cloudflare tunnel (pqtransit phase 1c): TUNNEL_POST_QUANTUM=true makes
+# cloudflared offer X25519MLKEM768 only, so a tunnel fails instead of silently falling back to
+# P-256. Only where a hand-installed cloudflared.service exists (it is not managed by Ansible).
+- name: Check for the cloudflared unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/cloudflared.service
+  register: ssh_hardening_cloudflared_unit
+
+- name: Install the post-quantum cloudflared drop-in
+  when: ssh_hardening_cloudflared_unit.stat.exists
+  block:
+    - name: Create the cloudflared drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/cloudflared.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Write the post-quantum cloudflared drop-in
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/cloudflared.service.d/20-post-quantum.conf
+        content: |
+          # Role ssh_hardening (pqtransit phase 1c): strict post-quantum tunnel, no P-256 fallback.
+          [Service]
+          Environment=TUNNEL_POST_QUANTUM=true
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart cloudflared

@@ -6,12 +6,6 @@
 # must be regenerated. The old files are kept as *.experimental, then
 # ssh-keygen -A creates the final key. Ed25519 and the other host keys stay.
 # Clients use the new key only once it is pinned in the shared known_hosts.
-- name: Read the OpenSSH version
-  ansible.builtin.command: ssh -V
-  register: ssh_hardening_ssh_version
-  changed_when: false
-  check_mode: false
-
 - name: Handle the hybrid host key on OpenSSH 10.6 or later
   vars:
     _openssh_release: >-
