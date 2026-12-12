@@ -1,6 +1,7 @@
 #!/bin/bash
 # shellcheck disable=SC2016,SC2034  # checks are single-quoted on purpose (eval in ok), rc is read inside them
-# Test roles/media_ingest/files/media-ingest against local stand-ins for both targets (rclone alias remotes).
+# Test roles/media_ingest/files/media-ingest against local stand-ins: OneDrive = rclone alias remote, FTPS = a local
+# explicit-TLS server (tests/ftps_stub.py through uv; needs uv, openssl, network for the first uv download).
 # Usage: bash tests/test_media_ingest.sh <empty scratch dir>
 set -uo pipefail
 S=${1:?scratch dir}
@@ -10,58 +11,98 @@ BIN=$(cd "$(dirname "$0")/.." && pwd)/roles/media_ingest/files/media-ingest
 pass=0 fail=0
 ok() { if eval "$2"; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi; }
 
-mkdir -p "$S/inbox" "$S/od" "$S/ftp" "$S/cache"
+mkdir -p "$S/inbox" "$S/od" "$S/ftp" "$S/cache" "$S/cred"
 cat >"$S/rclone.conf" <<EOF
 [media]
 type = alias
 remote = $S/od
-[mediaftps]
-type = alias
-remote = $S/ftp
 EOF
 printf -- '- *.part\n- .*\n+ /Anime/**\n+ /Series/**\n- **\n' >"$S/filter.txt"
 printf -- '- *.part\n- .*\n+ **\n' >"$S/excludes.txt"
+# FTPS stand-in: a local explicit-TLS server with its own self-signed certificate (pinned like the real one) and a
+# password with characters that need escaping
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+  -keyout "$S/key.pem" -out "$S/cert.pem" >/dev/null 2>&1 || { echo "openssl failed"; exit 2; }
+cat "$S/cert.pem" "$S/key.pem" >"$S/server.pem"
+printf '%s\n' 'p"w\$`x\\y '"'"'z' >"$S/cred/ftps-password"
+PORT=$((20000 + RANDOM % 20000))
+STUB=$(cd "$(dirname "$0")" && pwd)/ftps_stub.py
+# the interpreter of a uv environment with the server libraries, started directly so kill reaches the server
+{ uv venv -q "$S/venv" && uv pip install -q --python "$S/venv/bin/python" pyftpdlib pyopenssl; } \
+  || { echo "uv environment for the FTPS stub failed"; exit 2; }
+PY=$S/venv/bin/python
+srv_pid=""
+start_ftps() {  # [cut bytes]
+  stop_ftps
+  "$PY" -I "$STUB" "$S/ftp" "$PORT" "$S/server.pem" "$S/cred/ftps-password" "${1:-0}" >"$S/stub.out" 2>>"$S/stub.log" &
+  srv_pid=$!
+  for _ in $(seq 1 100); do grep -q ready "$S/stub.out" 2>/dev/null && return 0; sleep 0.2; done
+  echo "FTPS stub did not start"; exit 2
+}
+stop_ftps() { if [ -n "$srv_pid" ]; then kill "$srv_pid" 2>/dev/null; wait "$srv_pid" 2>/dev/null; srv_pid=""; fi; }
+trap stop_ftps EXIT
 export MEDIA_INGEST_INBOX=$S/inbox MEDIA_INGEST_FOLDERS="Anime Series" MEDIA_INGEST_CONFIG=$S/rclone.conf \
   MEDIA_INGEST_REMOTE=media MEDIA_INGEST_DEST=Mediathek MEDIA_INGEST_FILTER=$S/filter.txt \
   MEDIA_INGEST_EXCLUDES=$S/excludes.txt MEDIA_INGEST_MIN_AGE=15m MEDIA_INGEST_CACHE=$S/cache \
-  MEDIA_INGEST_FOLDER_MAP="Series=tv" MEDIA_INGEST_FTPS_ENABLED=true MEDIA_INGEST_FTPS_DEST=MEDIABACKUP HC_URL=
-unset CREDENTIALS_DIRECTORY MEDIA_INGEST_FTPS_HOST
+  MEDIA_INGEST_FOLDER_MAP="Series=tv" MEDIA_INGEST_FTPS_ENABLED=true MEDIA_INGEST_FTPS_DEST=MEDIABACKUP HC_URL='' \
+  MEDIA_INGEST_FTPS_HOST=127.0.0.1 MEDIA_INGEST_FTPS_PORT=$PORT MEDIA_INGEST_FTPS_USER=tester \
+  MEDIA_INGEST_FTPS_CA=$S/cert.pem CREDENTIALS_DIRECTORY=$S/cred MEDIA_INGEST_FTPS_TRIES=20 \
+  MEDIA_INGEST_FTPS_RETRY_SLEEP=0
 mk() { mkdir -p "$(dirname "$1")"; head -c "$2" /dev/urandom >"$1"; touch -d "${3:--30 min}" "$1"; }
+start_ftps
 
-# 1. both targets fine, folder map, young file and .part stay
+# 1. both targets fine, folder map, special characters, young file and .part stay
 mk "$S/inbox/Series/Show/S01E01.mkv" 200000
+cp -p "$S/inbox/Series/Show/S01E01.mkv" "$S/orig1"
 mk "$S/inbox/Anime/A/ep1.mkv" 1000
+mk "$S/inbox/Anime/Frieren (Journey\`s End) [1080p]/Ä ep 1%.mkv" 3000
 mk "$S/inbox/Anime/A/ep2.mkv.part" 500
 mk "$S/inbox/Anime/young.mkv" 300 "now"
 bash "$BIN" >"$S/run1.log" 2>&1; rc=$?
 ok "run 1 exits 0" '[ $rc -eq 0 ]'
 ok "mapped to tv on OneDrive" '[ -f "$S/od/Mediathek/tv/Show/S01E01.mkv" ]'
-ok "mapped to tv on FTPS" '[ -f "$S/ftp/MEDIABACKUP/tv/Show/S01E01.mkv" ]'
+ok "mapped to tv on FTPS, same bytes" 'cmp -s "$S/ftp/MEDIABACKUP/tv/Show/S01E01.mkv" "$S/orig1"'
 ok "unmapped folder keeps its name" '[ -f "$S/od/Mediathek/Anime/A/ep1.mkv" ] && [ -f "$S/ftp/MEDIABACKUP/Anime/A/ep1.mkv" ]'
+ok "special characters on FTPS" '[ -f "$S/ftp/MEDIABACKUP/Anime/Frieren (Journey\`s End) [1080p]/Ä ep 1%.mkv" ]'
 ok "uploaded files deleted locally" '[ ! -e "$S/inbox/Series/Show/S01E01.mkv" ] && [ ! -e "$S/inbox/Anime/A/ep1.mkv" ]'
 ok ".part stays and is not uploaded" '[ -f "$S/inbox/Anime/A/ep2.mkv.part" ] && [ ! -e "$S/od/Mediathek/Anime/A/ep2.mkv.part" ]'
 ok "young file stays and is not uploaded" '[ -f "$S/inbox/Anime/young.mkv" ] && [ ! -e "$S/od/Mediathek/Anime/young.mkv" ]'
+ok "no partial file left on FTPS" '[ -z "$(find "$S/ftp" -name "*.media-ingest-partial")" ]'
+ok "password not in the log" '! grep -qF "p\"w" "$S/run1.log"'
 
-# 2. FTPS target fails: OneDrive gets the file, the local copy stays, the run fails naming FTPS
+# 2. FTPS server down: OneDrive gets the file, the local copy stays, the run fails naming FTPS
+stop_ftps
 mk "$S/inbox/Series/Show/S01E02.mkv" 1000
-chmod 555 "$S/ftp/MEDIABACKUP/tv/Show"
-bash "$BIN" >"$S/run2.log" 2>&1; rc=$?
+MEDIA_INGEST_FTPS_TRIES=2 bash "$BIN" >"$S/run2.log" 2>&1; rc=$?
 ok "run 2 fails" '[ $rc -eq 1 ]'
 ok "failure names FTPS only" 'grep -q "FAILED: FTPS$" "$S/run2.log"'
 ok "OneDrive got the file" '[ -f "$S/od/Mediathek/tv/Show/S01E02.mkv" ]'
 ok "local copy kept" '[ -f "$S/inbox/Series/Show/S01E02.mkv" ]'
 
-# 3. FTPS back: the next run uploads to FTPS and only then deletes
-chmod 755 "$S/ftp/MEDIABACKUP/tv/Show"
+# 3. FTPS back, cutting every data connection after 50 kB: resumed uploads, read back, then deleted locally
+start_ftps 50000
+mk "$S/inbox/Series/Show/S01E03.mkv" 230000
+cp -p "$S/inbox/Series/Show/S01E03.mkv" "$S/orig3"
 bash "$BIN" >"$S/run3.log" 2>&1; rc=$?
 ok "run 3 exits 0" '[ $rc -eq 0 ]'
-ok "FTPS got the file on retry" '[ -f "$S/ftp/MEDIABACKUP/tv/Show/S01E02.mkv" ]'
-ok "local copy deleted after both" '[ ! -e "$S/inbox/Series/Show/S01E02.mkv" ]'
+ok "FTPS got the earlier file on retry" '[ -f "$S/ftp/MEDIABACKUP/tv/Show/S01E02.mkv" ]'
+ok "cut upload resumed to the same bytes" 'cmp -s "$S/ftp/MEDIABACKUP/tv/Show/S01E03.mkv" "$S/orig3"'
+ok "resume was read back" 'grep -q "S01E03.mkv (230000 bytes, [0-9]* connection(s), resumed, read back and compared)" "$S/run3.log"'
+ok "local copies deleted after both" '[ ! -e "$S/inbox/Series/Show/S01E02.mkv" ] && [ ! -e "$S/inbox/Series/Show/S01E03.mkv" ]'
+
+# 3b. a different file of the same name on the server is never overwritten
+start_ftps
+mkdir -p "$S/ftp/MEDIABACKUP/tv/Show"; head -c 777 /dev/urandom >"$S/ftp/MEDIABACKUP/tv/Show/S01E04.mkv"
+mk "$S/inbox/Series/Show/S01E04.mkv" 1000
+bash "$BIN" >"$S/run3b.log" 2>&1; rc=$?
+ok "conflict: run fails" '[ $rc -eq 1 ]'
+ok "conflict: server file untouched" '[ "$(stat -c %s "$S/ftp/MEDIABACKUP/tv/Show/S01E04.mkv")" = 777 ]'
+ok "conflict: local copy kept" '[ -f "$S/inbox/Series/Show/S01E04.mkv" ]'
+rm -f "$S/inbox/Series/Show/S01E04.mkv"
 
 # 4. FTPS login missing (manual run): OneDrive only, nothing deleted
-sed -i '/^\[mediaftps\]/,$d' "$S/rclone.conf"
 mk "$S/inbox/Anime/B/ep1.mkv" 1000
-bash "$BIN" >"$S/run4.log" 2>&1; rc=$?
+env -u CREDENTIALS_DIRECTORY bash "$BIN" >"$S/run4.log" 2>&1; rc=$?
 ok "run 4 exits 0" '[ $rc -eq 0 ]'
 ok "OneDrive got the file" '[ -f "$S/od/Mediathek/Anime/B/ep1.mkv" ]'
 ok "local copy kept without FTPS login" '[ -f "$S/inbox/Anime/B/ep1.mkv" ]'

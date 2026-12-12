@@ -1,0 +1,45 @@
+"""Local explicit-FTPS server for tests/test_media_ingest.sh (pyftpdlib + pyOpenSSL, run through uv).
+
+Usage: ftps_stub.py <root dir> <port> <cert+key pem> <password file> [cut bytes]
+User "tester", password from the file. With cut bytes > 0 every upload data connection is closed after
+that many bytes, as home routers cut long FTPS transfers; the client has to resume (APPE).
+Writes "ready" to stdout once it listens.
+"""
+
+import sys
+from pathlib import Path
+
+from pyftpdlib.authorizers import DummyAuthorizer
+from pyftpdlib.handlers import TLS_DTPHandler, TLS_FTPHandler
+from pyftpdlib.servers import FTPServer
+
+
+def main() -> None:
+    root, port, pem, pw_file = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+    cut = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+    password = Path(pw_file).read_text(encoding="utf-8").rstrip("\n")
+
+    class CutDTP(TLS_DTPHandler):
+        # DTPHandler binds handle_read_event to its own handle_read, so the hook goes here
+        def handle_read_event(self) -> None:
+            super().handle_read_event()
+            if cut and self.receive and self.tot_bytes_received >= cut:
+                self.close()
+
+    authorizer = DummyAuthorizer()
+    authorizer.add_user("tester", password, root, perm="elradfmwMT")
+    handler = TLS_FTPHandler
+    handler.certfile = pem
+    handler.authorizer = authorizer
+    handler.tls_control_required = True
+    handler.tls_data_required = True
+    handler.dtp_handler = CutDTP
+    handler.passive_ports = list(range(port + 1, port + 40))
+    handler.banner = "test ftps"
+    server = FTPServer(("127.0.0.1", port), handler)
+    print("ready", flush=True)
+    server.serve_forever(timeout=0.5)
+
+
+if __name__ == "__main__":
+    main()

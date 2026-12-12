@@ -61,4 +61,4 @@ media_ingest_ftps_user: ""
 media_ingest_ftps_password: ""
 media_ingest_ftps_dest: ""               # folder on the server; the mapped inbox folders land below it
 media_ingest_ftps_ca_src: ""
-media_ingest_ftps_concurrency: 2         # FTP connections per rclone run (home routers allow few)
+media_ingest_ftps_concurrency: 2         # FTP connections of the rclone size check (home routers allow few)
