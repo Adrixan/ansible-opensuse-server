@@ -18,8 +18,9 @@ ssh_hardening_hybrid_hostkey: true
 ssh_hardening_mldsa_key: /etc/ssh/ssh_host_mldsa44_ed25519_key
 
 # Post-quantum sshd policy (pqtransit phase 4, tasks/pq_sshd.yml): off, transition (post-quantum key
-# exchange only, hybrid and Ed25519 host keys) or final (also only hybrid and Ed25519 user keys).
-ssh_hardening_pq_phase: transition
+# exchange only, hybrid and Ed25519 host keys) or final (also only hybrid and Ed25519 user keys;
+# default since the RSA cutover of 2026-12-12).
+ssh_hardening_pq_phase: final
 
 # Strict post-quantum Cloudflare tunnel (pqtransit phase 1c, tasks/tunnel_pq.yml): TUNNEL_POST_QUANTUM
 # for a hand-installed cloudflared.service.
