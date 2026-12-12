@@ -1,7 +1,8 @@
 ---
-# media_ingest: an inbox folder per library section; a timer moves finished files from it into a OneDrive
-# media library with `rclone move` and deletes the local copy only after the upload passed rclone's hash check.
-# Never `rclone sync`, never a remote delete. The OneDrive login is the owner's: `media-ingest-auth` (installed
+# media_ingest: an inbox folder per library section; a timer uploads finished files from it into a OneDrive
+# media library and, optionally, into a second library on an FTPS server (rclone copy to each target), and deletes
+# the local copy only after every target holds it (OneDrive: hash check, FTPS: size). Never `rclone sync`, never a
+# remote delete. The OneDrive login is the owner's: `media-ingest-auth` (installed
 # by this role) creates the rclone remote in a config of its own (0600, outside git); until it exists every run
 # only logs "waiting for authorization". Removal by hand: systemctl disable --now media-ingest.timer; rm -rf
 # /etc/media-ingest /var/cache/media-ingest /etc/systemd/system/media-ingest.{service,timer}
@@ -14,9 +15,12 @@ media_ingest_folders: [Anime, Movies, Series]   # only these inbox folders are u
 media_ingest_config_dir: "{{ media_ingest_home }}/.config/media-ingest"   # holds rclone.conf with the token
 media_ingest_remote: media               # rclone remote name in that config
 media_ingest_dest: Mediathek             # folder on the remote; the inbox folders land below it
+# Inbox folder -> folder name on both targets (e.g. {Series: tv}); folders not listed keep their name.
+media_ingest_folder_map: {}
 # Read-write without SharePoint browsing (rclone's equivalent of disable_site_permission = true)
 media_ingest_access_scopes: Files.Read Files.ReadWrite Files.Read.All Files.ReadWrite.All offline_access
 media_ingest_schedule: "*:0/15"          # OnCalendar
+media_ingest_paused: false                # true: timer stopped and disabled (e.g. during a first bulk upload)
 media_ingest_min_age: 15m                # files changed more recently wait for the next run (copies in progress)
 media_ingest_transfers: 2
 media_ingest_checkers: 4
@@ -46,3 +50,15 @@ media_ingest_hc_url: ""                  # Healthchecks ping URL (from the contr
 media_ingest_memory_max: 1500M
 media_ingest_cpu_quota: 100%
 media_ingest_timeout: 20h                # one run may upload for hours on a slow line
+# Second target: an FTPS server (explicit TLS). Login from the controller env (never in git): the password is
+# handed to the service as a systemd credential (root 0600 file), host, port and user in /etc/media-ingest/ftps.env.
+# A self-signed server certificate is pinned with media_ingest_ftps_ca_src (a PEM on the controller); empty = the
+# system CAs. Without the login (manual runs) files go to OneDrive only and stay in the inbox.
+media_ingest_ftps_enabled: false
+media_ingest_ftps_host: ""
+media_ingest_ftps_port: 21
+media_ingest_ftps_user: ""
+media_ingest_ftps_password: ""
+media_ingest_ftps_dest: ""               # folder on the server; the mapped inbox folders land below it
+media_ingest_ftps_ca_src: ""
+media_ingest_ftps_concurrency: 2         # FTP connections per rclone run (home routers allow few)

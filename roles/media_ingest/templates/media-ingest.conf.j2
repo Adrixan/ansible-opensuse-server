@@ -1,6 +1,7 @@
 # {{ ansible_managed }}
 # media-ingest settings (role media_ingest); read by media-ingest.service, media-ingest and media-ingest-auth.
-# No secrets here: the OneDrive token is in MEDIA_INGEST_CONFIG, the ping URL in /etc/media-ingest/hc.env.
+# No secrets here: the OneDrive token is in MEDIA_INGEST_CONFIG, the ping URL in /etc/media-ingest/hc.env, the FTPS
+# login in /etc/media-ingest/ftps.env and the credential /etc/media-ingest/ftps-password (root only).
 MEDIA_INGEST_INBOX={{ media_ingest_inbox | quote }}
 MEDIA_INGEST_FOLDERS={{ media_ingest_folders | join(' ') | quote }}
 MEDIA_INGEST_CONFIG={{ (media_ingest_config_dir ~ '/rclone.conf') | quote }}
@@ -8,6 +9,8 @@ MEDIA_INGEST_REMOTE={{ media_ingest_remote | quote }}
 MEDIA_INGEST_DEST={{ media_ingest_dest | quote }}
 MEDIA_INGEST_ACCESS_SCOPES={{ media_ingest_access_scopes | quote }}
 MEDIA_INGEST_FILTER=/etc/media-ingest/filter.txt
+MEDIA_INGEST_EXCLUDES=/etc/media-ingest/excludes.txt
+MEDIA_INGEST_FOLDER_MAP={{ (media_ingest_folder_map.items() | map('join', '=') | join(' ')) | quote }}
 MEDIA_INGEST_MIN_AGE={{ media_ingest_min_age | quote }}
 MEDIA_INGEST_CACHE=/var/cache/media-ingest
 MEDIA_INGEST_TRANSFERS={{ media_ingest_transfers | int }}
@@ -18,3 +21,7 @@ MEDIA_INGEST_BWLIMIT={{ media_ingest_bwlimit | quote }}
 MEDIA_INGEST_ON_CONFLICT={{ media_ingest_on_conflict | quote }}
 MEDIA_INGEST_NO_VERSIONS={{ media_ingest_no_versions | bool | lower }}
 MEDIA_INGEST_MIN_FREE_GB={{ media_ingest_min_free_gb | int }}
+MEDIA_INGEST_FTPS_ENABLED={{ media_ingest_ftps_enabled | bool | lower }}
+MEDIA_INGEST_FTPS_DEST={{ media_ingest_ftps_dest | quote }}
+MEDIA_INGEST_FTPS_CA={{ '/etc/media-ingest/ftps-ca.pem' if media_ingest_ftps_ca_src | length > 0 else '' }}
+MEDIA_INGEST_FTPS_CONCURRENCY={{ media_ingest_ftps_concurrency | int }}

@@ -1,8 +1,8 @@
 # {{ ansible_managed }}
 # One media-ingest run as {{ media_ingest_user }}: moves ready files from {{ media_ingest_inbox }} to
-# {{ media_ingest_remote }}:{{ media_ingest_dest }} (OneDrive). Started by media-ingest.timer.
+# {{ media_ingest_remote }}:{{ media_ingest_dest }} (OneDrive){{ ' and the FTPS library' if media_ingest_ftps_enabled | bool else '' }}. Started by media-ingest.timer.
 [Unit]
-Description=Move finished media from the inbox to the OneDrive media library
+Description=Upload finished media from the inbox to the media libraries
 Wants=network-online.target
 After=network-online.target
 
@@ -13,6 +13,10 @@ Group={{ media_ingest_group }}
 UMask=0022
 EnvironmentFile=/etc/media-ingest/media-ingest.conf
 EnvironmentFile=-/etc/media-ingest/hc.env
+{% if media_ingest_ftps_enabled | bool %}
+EnvironmentFile=/etc/media-ingest/ftps.env
+LoadCredential=ftps-password:/etc/media-ingest/ftps-password
+{% endif %}
 Environment=HOME={{ media_ingest_home }}
 ExecStart=/usr/local/bin/media-ingest
 TimeoutStartSec={{ media_ingest_timeout }}

@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# rclone filter for the per-folder uploads and checks of media-ingest (filter.txt is the inbox-wide pre-check).
+{% for p in media_ingest_excludes %}
+- {{ p }}
+{% endfor %}
++ **

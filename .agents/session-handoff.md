@@ -1,5 +1,13 @@
 # Session Handoff State
 
+## 2026-12-12 05:00 to 05:45: media_ingest second target FTPS (rc code brief from the Greeter via the htpc-setup session)
+- Branch `feat/media-ingest-ftps`: each inbox folder is copied to OneDrive and, with `media_ingest_ftps_enabled`, to an FTPS share (explicit TLS, server certificate pinned from `media_ingest_ftps_ca_src`; `--ca-cert` only on FTPS commands, it replaces the system CAs). Then `rclone check --one-way --match` per target (hash on OneDrive, size on FTPS); only files matched on BOTH are deleted locally (`rclone delete --files-from-raw`). A failing target is reported to Healthchecks, the files stay and are retried on the next run; the other target is not blocked.
+- `media_ingest_folder_map` maps inbox folders to remote folder names (asserted `^[A-Za-z0-9_-]+$`). FTPS host, port, user in `/etc/media-ingest/ftps.env`, password as systemd credential `/etc/media-ingest/ftps-password` (both root 0600, no_log; the password holds shell-special characters, so it is never sourced); without a login the run keeps files locally (OneDrive only).
+- `media_ingest_paused` (default false): timer stopped and disabled, for a first bulk upload.
+- Tests: `bash tests/test_media_ingest.sh <empty scratch dir>` 22/22 (alias remotes as stand-ins: both OK with mapping, young file, `.part`, FTPS failing keeps the file, retry, login missing, FTPS off, refuse conflict); shellcheck clean.
+- m11x (vars in `.scratch/m11x/m11x.ini`, values from env.local, backup `.bak-20261212-ftps`; run with env.local exported in bash, `--tags` skips the tasks inside include_role, so run without tags): check 6, live 7, live 0 with `-e media_ingest_paused=true` while the initial mirror runs.
+- Open: after the mirror (htpc-setup session) run again without the pause flag (timer back on), then the real one-file test.
+
 ## 2026-12-11 17:35 to 22:45: post-quantum phase 2 stage A (brief from the pqtransit session; Peter's "Go" given directly here after the classifier refused the peer-relayed go)
 - Work in yadm, the pqtransit repo and two hosting accounts, nothing in this repo: shared Ed25519 key `~/.ssh/id_ed25519` created, added to the yadm archive, the yadm `authorized_keys` and before every `id_rsa` in `~/.ssh/config`; GitHub upload; appended on both web hosting accounts. VPS part handed to a new "Code: vps-maintenance" session. Full report: pqtransit `.agents/session-handoff.md`.
 - Lesson: `ssh -o IdentitiesOnly=yes -i <key>` does not isolate a key when `~/.ssh/config` names IdentityFiles; verify with the `Server accepts key:` line of `ssh -v`.
