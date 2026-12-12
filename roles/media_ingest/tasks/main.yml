@@ -12,9 +12,15 @@
       - media_ingest_on_conflict in ['overwrite', 'refuse']
       - media_ingest_remote is match('^[A-Za-z0-9_-]+$')
       - media_ingest_dest is match('^[^/][^:]*$')
+      - (media_ingest_folder_map.keys() | list + media_ingest_folder_map.values() | list)
+        | select('match', '^[A-Za-z0-9_-]+$') | list | length == (media_ingest_folder_map | length) * 2
+      - not (media_ingest_ftps_enabled | bool) or (media_ingest_ftps_host | length > 0
+        and media_ingest_ftps_user | length > 0 and media_ingest_ftps_password | length > 0
+        and media_ingest_ftps_dest is match('^[^/][^:]*$'))
     fail_msg: >-
       media_ingest needs media_ingest_user, absolute paths, simple folder names, media_ingest_min_age in minutes
-      (e.g. 15m) and media_ingest_on_conflict overwrite or refuse
+      (e.g. 15m), media_ingest_on_conflict overwrite or refuse, folder map names without spaces, and with
+      media_ingest_ftps_enabled the FTPS host, user, password (controller env) and a relative media_ingest_ftps_dest
 
 - name: Install rclone
   community.general.zypper:
@@ -56,7 +62,7 @@
     owner: root
     group: root
     mode: '0644'
-  loop: [media-ingest.conf, filter.txt]
+  loop: [media-ingest.conf, filter.txt, excludes.txt]
 
 - name: Write the Healthchecks ping URL (root only, read by systemd)
   ansible.builtin.copy:
@@ -67,6 +73,46 @@
     content: "HC_URL={{ media_ingest_hc_url }}\n"
   no_log: true
   when: media_ingest_hc_url | length > 0
+
+- name: Write the FTPS login (host, port, user; root only, read by systemd)
+  ansible.builtin.copy:
+    dest: /etc/media-ingest/ftps.env
+    owner: root
+    group: root
+    mode: '0600'
+    content: |
+      MEDIA_INGEST_FTPS_HOST={{ media_ingest_ftps_host }}
+      MEDIA_INGEST_FTPS_PORT={{ media_ingest_ftps_port | int }}
+      MEDIA_INGEST_FTPS_USER={{ media_ingest_ftps_user }}
+  no_log: true
+  when: media_ingest_ftps_enabled | bool
+  notify: Reload systemd for media-ingest
+
+- name: Write the FTPS password as a systemd credential (root only)
+  ansible.builtin.copy:
+    dest: /etc/media-ingest/ftps-password
+    owner: root
+    group: root
+    mode: '0600'
+    content: "{{ media_ingest_ftps_password }}"
+  no_log: true
+  when: media_ingest_ftps_enabled | bool
+
+- name: Pin the FTPS server certificate
+  ansible.builtin.copy:
+    src: "{{ media_ingest_ftps_ca_src }}"
+    dest: /etc/media-ingest/ftps-ca.pem
+    owner: root
+    group: root
+    mode: '0644'
+  when: media_ingest_ftps_enabled | bool and media_ingest_ftps_ca_src | length > 0
+
+- name: Remove the FTPS login when the FTPS target is off
+  ansible.builtin.file:
+    path: "/etc/media-ingest/{{ item }}"
+    state: absent
+  loop: [ftps.env, ftps-password, ftps-ca.pem]
+  when: not (media_ingest_ftps_enabled | bool)
 
 - name: Install media-ingest and media-ingest-auth
   ansible.builtin.copy:
@@ -90,9 +136,9 @@
 - name: Apply a pending systemd reload
   ansible.builtin.meta: flush_handlers
 
-- name: Enable and start the media-ingest timer
+- name: Enable and start the media-ingest timer (stopped and disabled while paused)
   ansible.builtin.systemd_service:
     name: media-ingest.timer
-    enabled: true
-    state: started
+    enabled: "{{ not (media_ingest_paused | bool) }}"
+    state: "{{ 'stopped' if media_ingest_paused | bool else 'started' }}"
   when: not ansible_check_mode
