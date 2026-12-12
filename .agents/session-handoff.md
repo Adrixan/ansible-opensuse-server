@@ -10,6 +10,7 @@
 - Shared Ed25519 key on all four devices; RSA no longer accepted by the workstations, the phone and both web hosting accounts; `IdentityFile id_rsa` kept only for htpc, htpc-ui and the giefing hosts. Report: pqtransit `.agents/session-handoff.md`.
 - GitHub: yadm f03827e `Host github.com` uses only id_ed25519 (verified schulpc, m11x, phone).
 - Open on xps13 when awake: the `github_cli` run, its Konsole ssh list (`.scratch/konsole_ssh.py`), a full `zypper dup` (it lags behind), a look at the tunnel flapping.
+- Session stopped 2026-12-12 on Peter's order (finished aspirational sessions stop); nothing in flight, master clean and pushed, nothing needs Peter.
 
 ## 2026-12-12 05:00 to 05:45: media_ingest second target FTPS (rc code brief from the Greeter via the htpc-setup session)
 - Branch `feat/media-ingest-ftps`: each inbox folder is copied to OneDrive and, with `media_ingest_ftps_enabled`, to an FTPS share (explicit TLS, server certificate pinned from `media_ingest_ftps_ca_src`; `--ca-cert` only on FTPS commands, it replaces the system CAs). Then `rclone check --one-way --match` per target (hash on OneDrive, size on FTPS); only files matched on BOTH are deleted locally (`rclone delete --files-from-raw`). A failing target is reported to Healthchecks, the files stay and are retried on the next run; the other target is not blocked.
