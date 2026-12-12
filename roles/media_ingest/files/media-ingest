@@ -2,13 +2,17 @@
 # Managed by Ansible (role media_ingest), changes are overwritten.
 # media-ingest: upload finished files from the inbox folders to the OneDrive media library and, when configured,
 # to a second media library on an FTPS server; delete a local file only after every target holds it.
-# Per inbox folder: rclone copy to each target (independently: a failing target does not stop the other), then
-# rclone check per target (OneDrive: QuickXorHash; FTPS: size, FTP has no hashes); the local file goes only when
-# it matched on all targets. A file missing on one target stays and is retried on the next run.
+# Per inbox folder: rclone copy to OneDrive, then per file a resumable curl upload to the FTPS server (home routers
+# such as a FRITZ!Box cut FTPS data connections after about two minutes, and rclone's FTP backend cannot resume).
+# The FTPS upload goes to "<name>.media-ingest-partial" and is renamed when complete; a resumed upload is read back
+# and compared first. An existing file on the server is never overwritten. Then rclone check per target (OneDrive:
+# QuickXorHash; FTPS: size, FTP has no hashes); the local file goes only when it matched on all targets. A file
+# missing on one target stays and is retried on the next run; a failing target does not stop the other.
 # Inbox folders can land in remote folders of another name (MEDIA_INGEST_FOLDER_MAP "Inbox=remote ...").
-# Never rclone sync or move, never a remote delete. Normally started by media-ingest.timer; by hand:
-# `sudo systemctl start media-ingest` (pings and logs as usual) or `media-ingest` as the owner (no pings; the FTPS
-# login is only available to the service, so a manual run uploads to OneDrive only and deletes nothing).
+# Never rclone sync or move; on the FTPS server only its own partial files are ever removed. Normally started by
+# media-ingest.timer; by hand: `sudo systemctl start media-ingest` (pings and logs as usual) or `media-ingest` as
+# the owner (no pings; the FTPS login is only available to the service, so a manual run uploads to OneDrive only
+# and deletes nothing).
 # Settings: /etc/media-ingest/media-ingest.conf (+ ftps.env). Exit codes: 0 ok or nothing to do, 1 upload errors
 # or low space, 2 bad settings.
 set -uo pipefail
@@ -66,19 +70,18 @@ if ! grep -qxF "$MEDIA_INGEST_REMOTE:" < <(rclone listremotes --config "$MEDIA_I
   exit 0
 fi
 
-# Second target (FTPS). Its login comes from the service's credential (LoadCredential) or, for tests, from a
-# remote of that name in the rclone config. Without it the run uploads to OneDrive only and deletes nothing.
+# Second target (FTPS). Its password comes from the service's credential (LoadCredential); host, port and user
+# from ftps.env. Without the login the run uploads to OneDrive only and deletes nothing.
 FTPS=false KEEP_LOCAL=false
-FTPS_REMOTE=${MEDIA_INGEST_FTPS_REMOTE:-mediaftps}
-FTPS_ARGS=()
+FTPS_REMOTE=mediaftps
+FTPS_PWFILE=${CREDENTIALS_DIRECTORY:-/nonexistent}/ftps-password
 if [ "${MEDIA_INGEST_FTPS_ENABLED:-false}" = true ]; then
-  pwfile=${CREDENTIALS_DIRECTORY:-/nonexistent}/ftps-password
-  if [ -n "${MEDIA_INGEST_FTPS_HOST:-}" ] && [ -r "$pwfile" ]; then
+  if [ -n "${MEDIA_INGEST_FTPS_HOST:-}" ] && [ -n "${MEDIA_INGEST_FTPS_USER:-}" ] && [ -r "$FTPS_PWFILE" ]; then
     up=${FTPS_REMOTE^^}
     export "RCLONE_CONFIG_${up}_TYPE=ftp" "RCLONE_CONFIG_${up}_HOST=$MEDIA_INGEST_FTPS_HOST" \
-      "RCLONE_CONFIG_${up}_PORT=${MEDIA_INGEST_FTPS_PORT:-21}" "RCLONE_CONFIG_${up}_USER=${MEDIA_INGEST_FTPS_USER:-}" \
+      "RCLONE_CONFIG_${up}_PORT=${MEDIA_INGEST_FTPS_PORT:-21}" "RCLONE_CONFIG_${up}_USER=$MEDIA_INGEST_FTPS_USER" \
       "RCLONE_CONFIG_${up}_EXPLICIT_TLS=true" "RCLONE_CONFIG_${up}_CONCURRENCY=${MEDIA_INGEST_FTPS_CONCURRENCY:-2}"
-    if ! obscured=$(rclone obscure - <"$pwfile"); then
+    if ! obscured=$(rclone obscure - <"$FTPS_PWFILE"); then
       log "cannot read the FTPS login"
       ping_hc fail "media-ingest: cannot read the FTPS login"
       exit 1
@@ -86,14 +89,9 @@ if [ "${MEDIA_INGEST_FTPS_ENABLED:-false}" = true ]; then
     export "RCLONE_CONFIG_${up}_PASS=$obscured"
     unset obscured
     FTPS=true
-  elif grep -qxF "$FTPS_REMOTE:" < <(rclone listremotes --config "$MEDIA_INGEST_CONFIG" 2>/dev/null); then
-    FTPS=true
   else
     KEEP_LOCAL=true
     log "FTPS target configured but its login is not available in this run: OneDrive only, nothing is deleted"
-  fi
-  if [ -n "${MEDIA_INGEST_FTPS_CA:-}" ] && [ -r "$MEDIA_INGEST_FTPS_CA" ]; then
-    FTPS_ARGS+=(--ca-cert "$MEDIA_INGEST_FTPS_CA")
   fi
 fi
 
@@ -126,7 +124,124 @@ COPY=(--transfers "${MEDIA_INGEST_TRANSFERS:-2}" --checkers "${MEDIA_INGEST_CHEC
 [ "${MEDIA_INGEST_NO_VERSIONS:-false}" = true ] && COPY+=(--onedrive-no-versions)
 
 copies() { grep -c -e 'Copied (new)' -e 'Copied (replaced' "$1" || true; }
-od_fail=0 ftp_fail=0 uploaded=0 deleted=0 kept=0
+
+# --- FTPS via curl (resumable) ---
+FTPS_SUFFIX=.media-ingest-partial
+FTPS_TRIES=${MEDIA_INGEST_FTPS_TRIES:-60}         # curl connections per file
+FTPS_SLEEP=${MEDIA_INGEST_FTPS_RETRY_SLEEP:-30}   # seconds between connections after a failure
+ftps_init() {  # curl options and a root-only curl config with the login (never on the command line)
+  local pw user
+  pw=$(cat "$FTPS_PWFILE") || return 1
+  pw=${pw//\\/\\\\}; pw=${pw//\"/\\\"}
+  user=${MEDIA_INGEST_FTPS_USER//\\/\\\\}; user=${user//\"/\\\"}
+  (umask 077; printf 'user = "%s:%s"\n' "$user" "$pw" >"$work/curl.cfg") || return 1
+  unset pw
+  FTPS_URL="ftp://$MEDIA_INGEST_FTPS_HOST:${MEDIA_INGEST_FTPS_PORT:-21}"
+  CURL=(-K "$work/curl.cfg" --globoff --ssl-reqd --ftp-pasv --connect-timeout 30 --speed-limit 1024 --speed-time 20 -sS)
+  CA_ARGS=()
+  if [ -n "${MEDIA_INGEST_FTPS_CA:-}" ]; then
+    CURL+=(--cacert "$MEDIA_INGEST_FTPS_CA"); CA_ARGS=(--ca-cert "$MEDIA_INGEST_FTPS_CA")
+  fi
+  return 0
+}
+urlenc() {  # percent-encode a path byte by byte, keeping /
+  local LC_ALL=C s=$1 out='' c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      [A-Za-z0-9._~/-]) out+=$c ;;
+      *) printf -v c '%%%02X' "'$c"; out+=$c ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+ftps_size() {  # prints the size of a server file (path below the FTPS root), nothing if absent; 1 = no answer
+  local out rc n
+  for ((n = 1; n <= 5; n++)); do
+    out=$(curl "${CURL[@]}" -I "$FTPS_URL/$(urlenc "$1")" 2>&1); rc=$?
+    case $rc in
+      0) printf '%s' "$out" | tr -d '\r' | sed -n 's/^Content-Length: \([0-9]*\).*/\1/p'; return 0 ;;
+      9 | 19 | 78) return 0 ;;   # file or its folder not found
+    esac
+    sleep "$FTPS_SLEEP"
+  done
+  return 1
+}
+ftps_cmd() {  # raw FTP commands (paths below the login folder)
+  local args=() c n
+  for c in "$@"; do args+=(-Q "$c"); done
+  for ((n = 1; n <= 5; n++)); do
+    curl "${CURL[@]}" "${args[@]}" -o /dev/null "$FTPS_URL/" && return 0
+    sleep "$FTPS_SLEEP"
+  done
+  return 1
+}
+ftps_put() {  # <local file> <server path>: 0 = on the server with the same size
+  local lf=$1 rp=$2 size cur part n resumed=false
+  case $rp in *$'\r'* | *$'\n'*) log "FTPS: skipped a name with a line break"; return 1 ;; esac
+  size=$(stat -c %s "$lf") || return 1
+  cur=$(ftps_size "$rp") || { log "FTPS: no answer for $rp"; return 1; }
+  if [ -n "$cur" ]; then
+    [ "$cur" = "$size" ] && return 0
+    log "FTPS: $rp exists with another size ($cur, local $size), not overwritten"
+    return 1
+  fi
+  part=$rp$FTPS_SUFFIX
+  cur=$(ftps_size "$part") || return 1
+  if [ -n "$cur" ]; then
+    resumed=true
+    if [ "$cur" -gt "$size" ]; then
+      ftps_cmd "DELE $part" || return 1
+      resumed=false
+    fi
+  fi
+  for ((n = 1; n <= FTPS_TRIES; n++)); do
+    curl "${CURL[@]}" --ftp-create-dirs -C - -T "$lf" "$FTPS_URL/$(urlenc "$part")" && break
+    resumed=true
+    sleep "$FTPS_SLEEP"
+  done
+  cur=$(ftps_size "$part") || cur=
+  if [ "$cur" != "$size" ]; then
+    log "FTPS: $rp incomplete (${cur:-0} of $size bytes after $n connections), resumed next run"
+    return 1
+  fi
+  if $resumed && ! ftps_verify "$part" "$lf" "$size"; then
+    log "FTPS: $rp differs after a resumed upload; its partial file is removed and uploaded again next run"
+    ftps_cmd "DELE $part" || true
+    return 1
+  fi
+  cur=$(ftps_size "$rp") || return 1
+  if [ -n "$cur" ]; then
+    log "FTPS: $rp appeared during the upload, left as $part"
+    return 1
+  fi
+  ftps_cmd "RNFR $part" "RNTO $rp" || { log "FTPS: rename to $rp failed"; return 1; }
+  # keep the file's own time on the server where it supports MFMT (best effort)
+  ftps_cmd "MFMT $(date -u -r "$lf" +%Y%m%d%H%M%S) $rp" >/dev/null 2>&1 || true
+  ftp_uploaded=$((ftp_uploaded + 1))
+  local how="$n connection(s)"
+  $resumed && how="$how, resumed, read back and compared"
+  log "FTPS: uploaded $rp ($size bytes, $how)"
+}
+ftps_verify() {  # <server path> <local file> <size>: read back (resumable) and compare byte by byte
+  local back=$work/verify n have=0
+  rm -f -- "$back"
+  for ((n = 1; n <= FTPS_TRIES; n++)); do
+    curl "${CURL[@]}" -C - -o "$back" "$FTPS_URL/$(urlenc "$1")" >/dev/null 2>&1
+    have=$(stat -c %s "$back" 2>/dev/null || echo 0)
+    [ "$have" = "$3" ] && break
+    [ "$have" -gt "$3" ] && break
+    sleep "$FTPS_SLEEP"
+  done
+  [ "$have" = "$3" ] && cmp -s -- "$back" "$2"; local rc=$?
+  rm -f -- "$back"
+  return $rc
+}
+od_fail=0 ftp_fail=0 uploaded=0 ftp_uploaded=0 deleted=0 kept=0
+if $FTPS && ! ftps_init; then
+  log "cannot prepare the FTPS login"
+  FTPS=false KEEP_LOCAL=true ftp_fail=1
+fi
 for f in "${FOLDERS[@]}"; do
   src="$MEDIA_INGEST_INBOX/$f"
   d=${DEST_OF[$f]:-$f}
@@ -141,14 +256,14 @@ for f in "${FOLDERS[@]}"; do
     --log-level ERROR || od_fail=1
   if $FTPS; then
     # shellcheck disable=SC2153  # set in media-ingest.conf
-    ftp="$FTPS_REMOTE:$MEDIA_INGEST_FTPS_DEST/$d"
-    rclone copy "$src" "$ftp" "${FILTER[@]}" "${REMOTE_ARGS[@]}" "${COPY[@]}" "${FTPS_ARGS[@]}" \
-      >"$work/ftp.log" 2>&1 || ftp_fail=1
-    cat "$work/ftp.log"
-    uploaded=$((uploaded + $(copies "$work/ftp.log")))
+    while IFS= read -r rel; do
+      ftps_put "$src/$rel" "$MEDIA_INGEST_FTPS_DEST/$d/$rel" || ftp_fail=1
+    done <"$work/ready"
     : >"$work/ftp.match"
-    rclone check "$src" "$ftp" "${FILTER[@]}" "${REMOTE_ARGS[@]}" "${FTPS_ARGS[@]}" --one-way --size-only \
-      --match "$work/ftp.match" --log-level ERROR || ftp_fail=1
+    # the ready list, not --min-age: rclone applies the age filter to the server side too
+    rclone check "$src" "$FTPS_REMOTE:$MEDIA_INGEST_FTPS_DEST/$d" --files-from-raw "$work/ready" "${REMOTE_ARGS[@]}" \
+      "${CA_ARGS[@]}" --one-way --size-only --match "$work/ftp.match" \
+      --log-level ERROR || ftp_fail=1
     LC_ALL=C sort -u "$work/od.match" >"$work/a"
     LC_ALL=C sort -u "$work/ftp.match" >"$work/b"
     LC_ALL=C comm -12 "$work/a" "$work/b" >"$work/done"
@@ -169,7 +284,7 @@ for f in "${FOLDERS[@]}"; do
 done
 prune_dirs
 
-summary="uploaded $uploaded file copies, deleted $deleted local file(s), kept $kept for the next run"
+summary="uploaded $uploaded file(s) to OneDrive, $ftp_uploaded to FTPS, deleted $deleted local file(s), kept $kept for the next run"
 free=""
 if about=$(rclone about "$MEDIA_INGEST_REMOTE:" --json --config "$MEDIA_INGEST_CONFIG" 2>/dev/null); then
   free=$(printf '%s' "$about" | sed -n 's/.*"free": *\([0-9]*\).*/\1/p')

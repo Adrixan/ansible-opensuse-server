@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-12 07:35 to 08:30: media_ingest FTPS uploads resumable (same brief)
+- Found live: the target FRITZ!Box cuts every FTPS data connection after about 2 minutes (both directions, rclone/Go TLS and curl/OpenSSL alike; packets stop being acked, the dead session then holds a slot of its client limit for minutes: "421" / "first record does not look like a TLS handshake"). rclone's FTP backend cannot resume, so files above about 400 MB never arrived.
+- Branch `fix/media-ingest-ftps-resume`: the FTPS leg now uploads per file with curl (`-C -`, APPE) across connections to `<name>.media-ingest-partial`, a resumed upload is read back and compared (cmp) before RNFR/RNTO; an existing server file is never overwritten; MFMT sets the file time (best effort). Login in a 0600 curl config inside the run's work dir (escaped, never on argv). rclone still lists for the size check, now with `--files-from-raw` of the run's ready list (rclone applied `--min-age` to the server side, where fresh uploads looked young).
+- Tests: local explicit-TLS stub `tests/ftps_stub.py` (pyftpdlib + pyOpenSSL in a uv venv inside the scratch dir, self-signed cert pinned, password with quote/backslash/dollar/backtick/space) that can cut uploads after N bytes (hook on `handle_read_event`: DTPHandler aliases it to its own handle_read); 30/30.
+
 ## 2026-12-12 07:45 to 08:20: post-quantum phase 2 completed for this domain (brief from the pqtransit session; Peter's go for the RSA cutover given here directly)
 - xps13: yadm synced, `ssh_hardening` check, live, live 0; its hybrid host key needed crypto-policies 20250714-8.1 (xps13 had -7.1 from missed updates), updated that package and reloaded sshd; key pinned. `-e enable_github_cli=true` on xps13 still not run (it went to sleep again; its cloudflared tunnel flaps: edge-closed loops).
 - Shared Ed25519 key on all four devices; RSA no longer accepted by the workstations, the phone and both web hosting accounts; `IdentityFile id_rsa` kept only for htpc, htpc-ui and the giefing hosts. Report: pqtransit `.agents/session-handoff.md`.
