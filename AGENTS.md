@@ -11,6 +11,7 @@ Ansible playbook that provisions openSUSE Tumbleweed workstations and laptops ag
 
 ## Running
 - One role: `ansible-playbook main.yml -e enable_<role>=true`.
+- `--tags <role>` selects only the `include_role` task, not the tasks inside the role (tags are not inherited by dynamic includes): run with `-e enable_<role>=true` and no tags.
 - Single task file: an `import_role` playbook with `tasks_from` in `.scratch/` (gitignored globally).
 - Verify every change: `ansible-playbook main.yml --syntax-check`, then `--check` where the role supports it, a live run, and a second live run that must report `changed=0`.
 
@@ -20,6 +21,7 @@ Ansible playbook that provisions openSUSE Tumbleweed workstations and laptops ag
 - Secrets come from the environment or `~/.config/ai/env` (rendered by `ai_workstation`, mode `0600`); `~/.config/ai/env.local` holds yadm-only secrets and is never written by a role.
 - `ai_workstation` must not restart Claude Code remote-control role servers that are running (it would kill the session running the playbook); it reports roles that need `rc restart <role>`.
 - `mcp-shared.service` (`127.0.0.1:8790`) runs the stateless MCP servers; the role restarts it after launcher, config, unit or tool updates.
+- Role `media_ingest` (Peter, 2026-12-12): sessions of this repo own the laptop media inbox and its two targets (the OneDrive media library and the FTPS media server at home), including one-off mirrors between them; other projects forward such work here. FTPS details and the private hostnames stay in the knowledge map details and the gitignored inventory.
 - `tasks/ws_sync.yml` only schedules `ws-sync sync --auto` (user timer, on where the lease is on). The script `ws-sync`, its greeting and tests belong to yadm, its config and state to `~/sync/ai/ws-sync/` (private); intended per-machine differences go into that config, never into this repo.
 
 ## Conventions
