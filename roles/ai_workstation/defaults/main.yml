@@ -112,7 +112,9 @@ ai_workstation_mcp_node_servers:
   - name: docs
     package: "@arabold/docs-mcp-server"
     bin: docs-mcp-server
-    overrides: { glob: latest, minimatch: latest }    # GHSA-3g3m-2fjr-6pw4, GHSA-g3hv-75wg-m249
+    # glob, minimatch: GHSA-3g3m-2fjr-6pw4, GHSA-g3hv-75wg-m249; css-what (cheerio-select keeps 6.x):
+    # GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff, fixed in 8.1.0 (cheerio tested 2026-12-13)
+    overrides: { glob: latest, minimatch: latest, css-what: latest }
     env:
       DOCS_MCP_TELEMETRY: "false"
       PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: "{{ ai_workstation_mcp_chromium }}"
@@ -128,9 +130,11 @@ ai_workstation_mcp_node_servers:
   - name: ris-austria
     package: "@cyanheads/ris-austria-mcp-server"
     bin: ris-austria-mcp-server
+    overrides: { css-what: latest }    # node-html-markdown keeps css-what 6.x; same advisories as docs
   - name: eur-lex
     package: "@cyanheads/eur-lex-mcp-server"
     bin: eur-lex-mcp-server
+    overrides: { css-what: latest }    # node-html-markdown keeps css-what 6.x; same advisories as docs
   # Web development (Peter, 2026-11-11, after Chrome's "Modern Web Guidance 1.0" post): both are Google's
   # own packages with no runtime dependencies. Their skills ship inside the package and are linked from
   # the workstation-web plugin, so skill and tool always have the same version.
