@@ -114,6 +114,28 @@
   loop: [ftps.env, ftps-password, ftps-ca.pem]
   when: not (media_ingest_ftps_enabled | bool)
 
+# openSUSE's apparmor-profiles confine /usr/bin/curl to home, tmp and the system CA folders. The FTPS leg needs
+# the pinned certificate and its per-run folder (curl config with the login, read-back file) in the cache dir.
+- name: Check for an AppArmor profile that confines curl
+  ansible.builtin.stat:
+    path: /etc/apparmor.d/curl
+  register: media_ingest_curl_apparmor
+
+- name: Let the confined curl read the FTPS pin and use the run folders (AppArmor local include)
+  ansible.builtin.blockinfile:
+    path: /etc/apparmor.d/local/curl
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+    marker: "# {mark} media_ingest (Ansible)"
+    block: |
+      /etc/media-ingest/ftps-ca.pem r,
+      owner /var/cache/media-ingest/** rw,
+    state: "{{ 'present' if media_ingest_ftps_enabled | bool else 'absent' }}"
+  when: media_ingest_curl_apparmor.stat.exists
+  notify: Reload the curl AppArmor profile
+
 - name: Install media-ingest and media-ingest-auth
   ansible.builtin.copy:
     src: "{{ item }}"
