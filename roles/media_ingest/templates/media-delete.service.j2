@@ -1,0 +1,55 @@
+# {{ ansible_managed }}
+# One media-delete run as {{ media_ingest_user }}: reads {{ media_ingest_delete_note }}, deletes items ticked for
+# {{ media_ingest_delete_grace_hours }} h on every store (to a trash), rewrites the note. Started by media-delete.timer.
+[Unit]
+Description=Delete watched media on every store (note-driven)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ media_ingest_user }}
+Group={{ media_ingest_group }}
+UMask=0022
+EnvironmentFile=/etc/media-ingest/media-delete.conf
+EnvironmentFile=-/etc/media-ingest/media-delete-hc.env
+{% if media_ingest_ftps_enabled | bool %}
+EnvironmentFile=/etc/media-ingest/ftps.env
+LoadCredential=ftps-password:/etc/media-ingest/ftps-password
+{% endif %}
+Environment=HOME={{ media_ingest_home }}
+ExecStart=/usr/local/bin/media-delete
+TimeoutStartSec=2h
+StateDirectory=media-delete
+StateDirectoryMode=0700
+CacheDirectory=media-delete
+CacheDirectoryMode=0700
+MemoryMax={{ media_ingest_delete_memory_max }}
+Nice=10
+
+# Sandbox: read-only system; /home is an empty tmpfs with only the note folder and the rclone config bound in
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths={{ media_ingest_delete_note | dirname }} {{ media_ingest_config_dir }}
+InaccessiblePaths=-/run/user
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

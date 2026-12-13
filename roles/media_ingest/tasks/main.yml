@@ -164,3 +164,15 @@
     enabled: "{{ not (media_ingest_paused | bool) }}"
     state: "{{ 'stopped' if media_ingest_paused | bool else 'started' }}"
   when: not ansible_check_mode
+
+- name: Delete after watching (media-delete)
+  ansible.builtin.include_tasks: delete.yml
+  when: media_ingest_delete_enabled | bool
+
+- name: Stop media-delete when it is off
+  ansible.builtin.systemd_service:
+    name: media-delete.timer
+    enabled: false
+    state: stopped
+  failed_when: false
+  when: not (media_ingest_delete_enabled | bool) and not ansible_check_mode

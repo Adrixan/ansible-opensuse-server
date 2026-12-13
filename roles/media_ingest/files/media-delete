@@ -1,0 +1,640 @@
+#!/usr/bin/python3 -I
+# Managed by Ansible (role media_ingest), changes are overwritten.
+"""media-delete: delete watched media on every store, driven by checkboxes in an Obsidian note.
+
+Each run (media-delete.timer):
+  1. lists the stores: the OneDrive media library and the FTPS library (the FRITZ!Box media server, which the TV
+     plays over DLNA);
+  2. reads the note: every item has `- [ ] keep` and `- [ ] delete`; delete ticked and keep not ticked marks it
+     (neither or both ticked means keep). An item is a movie (file or folder), a season folder, a loose episode
+     file next to season folders, or a single-season folder; the exact store path sits in an invisible anchor;
+  3. an item ticked for MEDIA_DELETE_GRACE_HOURS (unticking before that undoes it) becomes a deletion job, unless
+     the due items exceed the cap (items or GB): then a `confirm` box for exactly that set must be ticked too;
+  4. each job moves the item to a dated trash on every store (MEDIA_DELETE_*_TRASH/<date>/, outside the
+     libraries, purged after MEDIA_DELETE_TRASH_DAYS), then lists again and marks a store done only when it no
+     longer holds the item. A store that fails or cannot be read keeps its leg pending and is retried on every
+     run; the other goes on. Downloads on the phones are theirs and stay. When the FRITZ library changed (an
+     upload or a deletion), the FRITZ media server index is rebuilt (MEDIA_DELETE_DLNA_REINDEX_URL);
+  5. rewrites the note (new items appear, ticks stay, gone items vanish, plan and status on top) unless it was
+     edited within MEDIA_DELETE_QUIET_MINUTES or changed during the run. A Syncthing conflict copy of the note
+     blocks new deletions and is reported in the note until it is resolved.
+A finished job lands in tombstones.tsv (`media-delete tombstoned <path>` answers whether a reconcile may copy a
+path back), every step in the append-only log.jsonl, both in MEDIA_DELETE_STATE.
+Usage: media-delete [--dry-run] | media-delete tombstoned <path> [--days N]
+Exit codes: 0 ok, 1 errors (pinged to Healthchecks as fail), 2 bad settings.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ANCHOR_RE = re.compile(r"<!-- md:(\S+) -->")
+CONFIRM_RE = re.compile(r"^- \[(.)\] confirm\b.*<!-- md-confirm:([0-9a-f]+) -->")
+BOX_RE = re.compile(r"^\s+- \[(.)\] (keep|delete)\s*$")
+PARTIAL_SUFFIXES = (".media-ingest-partial", ".partial", ".part", ".tmp")
+LABELS = {"anime": "Anime", "documentary": "Dokumentationen", "movies": "Filme", "tv": "Serien"}
+STORE_LABELS = {"onedrive": "OneDrive", "ftps": "FRITZ"}
+QUOTE_SAFE = "/()[],'+&!=_~`"   # no space: the anchor is one token
+
+
+class Unavailable(Exception):
+    """A store could not be reached or listed in this run."""
+
+
+def env(name: str, default: str | None = None) -> str:
+    value = os.environ.get(name, default)
+    if value is None:
+        print(f"media-delete: {name} is not set", file=sys.stderr)
+        sys.exit(2)
+    return value
+
+
+def now() -> dt.datetime:
+    fixed = os.environ.get("MEDIA_DELETE_NOW")
+    return dt.datetime.fromisoformat(fixed) if fixed else dt.datetime.now().astimezone().replace(microsecond=0)
+
+
+def gb(n: int) -> str:
+    return f"{n / 1e9:.1f} GB"
+
+
+def tail(text: str, n: int = 400) -> str:
+    return " ".join(text.split())[-n:]
+
+
+def is_ticked(mark: str) -> bool:
+    return mark in "xX"
+
+
+# ---- note -----------------------------------------------------------------------------------------------
+def parse_note(text: str) -> tuple[dict[str, tuple[bool, bool]], tuple[bool, str] | None]:
+    """Boxes per anchored item ((keep, delete)) and the confirm box (ticked, fingerprint)."""
+    boxes: dict[str, list[bool]] = {}
+    confirm = None
+    cur = None
+    for line in text.splitlines():
+        m = CONFIRM_RE.match(line)
+        if m:
+            confirm, cur = (is_ticked(m.group(1)), m.group(2)), None
+            continue
+        if line.startswith(("- ", "#")):
+            a = ANCHOR_RE.search(line) if line.startswith("- ") else None
+            cur = urllib.parse.unquote(a.group(1)) if a else None
+            if cur is not None:
+                boxes.setdefault(cur, [False, False])
+            continue
+        if cur is not None and (b := BOX_RE.match(line)):
+            i = 0 if b.group(2) == "keep" else 1
+            boxes[cur][i] = boxes[cur][i] or is_ticked(b.group(1))
+    return {k: (v[0], v[1]) for k, v in boxes.items()}, confirm
+
+
+def anchor(unit: str) -> str:
+    return f"<!-- md:{urllib.parse.quote(unit, safe=QUOTE_SAFE)} -->"
+
+
+# ---- items ----------------------------------------------------------------------------------------------
+def unit_mapper(paths: set[str], series: set[str]):
+    with_seasons = {"/".join(p.split("/")[:2]) for p in paths if p.split("/")[0] in series and p.count("/") >= 3}
+
+    def unit_of(path: str) -> tuple[str, bool]:
+        parts = path.split("/")
+        if len(parts) <= 2:
+            return path, False
+        if parts[0] in series:
+            if len(parts) >= 4:
+                return "/".join(parts[:3]), True
+            folder = "/".join(parts[:2])
+            return (path, False) if folder in with_seasons else (folder, True)
+        return "/".join(parts[:2]), True
+    return unit_of
+
+
+def build_items(listings: dict[str, dict[str, int]], series: set[str]) -> dict[str, dict]:
+    """unit -> {is_dir, stores: {store: {files, bytes}}} over the union of all listings."""
+    unit_of = unit_mapper({p for files in listings.values() for p in files}, series)
+    items: dict[str, dict] = {}
+    for store, files in listings.items():
+        for path, size in files.items():
+            unit, is_dir = unit_of(path)
+            item = items.setdefault(unit, {"is_dir": is_dir, "stores": {}})
+            s = item["stores"].setdefault(store, {"files": 0, "bytes": 0})
+            s["files"] += 1
+            s["bytes"] += size
+    return items
+
+
+def files_of(unit: str, is_dir: bool, files: dict[str, int]) -> dict[str, int]:
+    if is_dir:
+        return {p: s for p, s in files.items() if p.startswith(unit + "/")}
+    return {unit: files[unit]} if unit in files else {}
+
+
+def item_bytes(item: dict) -> int:
+    return max((s["bytes"] for s in item["stores"].values()), default=0)
+
+
+def label(unit: str) -> str:
+    return " / ".join(unit.split("/")[1:])
+
+
+# ---- stores ---------------------------------------------------------------------------------------------
+def media_filter(files: dict[str, int], cats: set[str]) -> dict[str, int]:
+    out = {}
+    for path, size in files.items():
+        parts = path.split("/")
+        if len(parts) < 2 or parts[0] not in cats or any(p.startswith(".") for p in parts):
+            continue
+        if path.endswith(PARTIAL_SUFFIXES):
+            continue
+        out[path] = size
+    return out
+
+
+class RcloneStore:
+    def __init__(self, name: str, root: str, trash: str, args: list[str], purge_args: list[str] | None = None):
+        self.name, self.root, self.trash_root, self.args = name, root, trash, args
+        self.purge_args = purge_args or []
+
+    def rclone(self, *a: str, timeout: int = 900) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(["rclone", *self.args, *a], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            return subprocess.CompletedProcess(e.cmd, 124, "", f"timeout after {timeout} s")
+
+    def lsjson(self, target: str, *extra: str) -> dict[str, int]:
+        p = self.rclone("lsjson", "-R", "--files-only", "--no-modtime", "--no-mimetype", *extra, target)
+        if p.returncode == 3:  # directory not found
+            return {}
+        if p.returncode:
+            raise Unavailable(tail(p.stderr))
+        return {e["Path"]: int(e["Size"]) for e in json.loads(p.stdout or "[]")}
+
+    def list(self, cats: set[str]) -> dict[str, int]:
+        return media_filter(self.lsjson(self.root, "--exclude", ".*/**"), cats)  # skips a trash inside the root
+
+    def trash(self, unit: str, is_dir: bool, day: str) -> tuple[bool, str]:
+        src, dst = f"{self.root}/{unit}", f"{self.trash_root}/{day}/{unit}"
+        p = self.rclone("moveto", src, dst, timeout=3600)
+        if p.returncode:
+            return False, tail(p.stderr)
+        if is_dir:
+            self.rclone("rmdirs", src)  # leftovers of a per-file move; gone already after a server-side move
+        if unit.count("/") >= 2:
+            self.rclone("rmdirs", f"{self.root}/{unit.rsplit('/', 1)[0]}")  # a series folder without seasons
+        return True, ""
+
+    def trashed(self, unit: str, is_dir: bool, day: str) -> dict[str, int]:
+        target = f"{self.trash_root}/{day}/{unit}"
+        if is_dir:
+            return self.lsjson(target)
+        parent, name = f"{self.trash_root}/{day}/{unit}".rsplit("/", 1)
+        return {k: v for k, v in self.lsjson(parent).items() if k == name}
+
+    def purge(self, days: int, today: dt.date) -> list[str]:
+        p = self.rclone("lsf", "--dirs-only", self.trash_root)
+        if p.returncode:
+            return []
+        purged = []
+        for d in p.stdout.split():
+            name = d.rstrip("/")
+            try:
+                age = (today - dt.date.fromisoformat(name)).days
+            except ValueError:
+                continue
+            if age > days and self.rclone("purge", *self.purge_args, f"{self.trash_root}/{name}").returncode == 0:
+                purged.append(name)
+        return purged
+
+
+# ---- the run --------------------------------------------------------------------------------------------
+class Run:
+    def __init__(self, dry_run: bool):
+        self.dry = dry_run
+        self.t = now()
+        self.note = Path(env("MEDIA_DELETE_NOTE"))
+        self.state_dir = Path(env("MEDIA_DELETE_STATE"))
+        self.cats = set(env("MEDIA_DELETE_CATEGORIES", "anime documentary movies tv").split())
+        self.series = set(env("MEDIA_DELETE_SERIES", "anime tv").split())
+        self.grace = dt.timedelta(hours=float(env("MEDIA_DELETE_GRACE_HOURS", "72")))
+        self.cap_items = int(env("MEDIA_DELETE_CAP_ITEMS", "10"))
+        self.cap_bytes = int(float(env("MEDIA_DELETE_CAP_GB", "20")) * 1e9)
+        self.trash_days = int(env("MEDIA_DELETE_TRASH_DAYS", "14"))
+        self.quiet = 60 * float(env("MEDIA_DELETE_QUIET_MINUTES", "10"))
+        self.error_alert = int(env("MEDIA_DELETE_ERROR_ALERT_ATTEMPTS", "3"))
+        self.dlna_url = os.environ.get("MEDIA_DELETE_DLNA_REINDEX_URL", "")
+        self.dlna_gap = dt.timedelta(hours=float(env("MEDIA_DELETE_DLNA_MIN_HOURS", "2")))
+        self.state_path = self.state_dir / "state.json"
+        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+        for key in ("ticks", "jobs", "done", "cache"):
+            self.state.setdefault(key, {})
+        self.events: list[dict] = []
+        self.problems: list[str] = []
+        self.notes: list[str] = []
+        self.stores = self.make_stores()
+
+    # stores
+    def make_stores(self) -> dict:
+        stores: dict = {}
+        common = []
+        if os.environ.get("MEDIA_DELETE_CACHE"):
+            common = ["--cache-dir", os.environ["MEDIA_DELETE_CACHE"] + "/rclone"]
+        od_args = ["--config", env("MEDIA_DELETE_CONFIG"), *common, "--tpslimit", "4", "--retries", "3",
+                   "--low-level-retries", "10"]
+        remote = env("MEDIA_DELETE_REMOTE")
+        stores["onedrive"] = RcloneStore("onedrive", f"{remote}:{env('MEDIA_DELETE_DEST')}",
+                                         f"{remote}:{env('MEDIA_DELETE_OD_TRASH', '.media-trash')}", od_args,
+                                         purge_args=["--onedrive-hard-delete"]
+                                         if os.environ.get("MEDIA_DELETE_OD_HARD_PURGE", "true") == "true" else [])
+        if os.environ.get("MEDIA_DELETE_FTPS_ENABLED", "false") == "true":
+            ftps = self.ftps_remote()
+            if ftps:
+                ftps_args = ["--config", os.environ.get("MEDIA_DELETE_FTPS_CONFIG", "/dev/null"), *common,
+                             "--retries", "3", "--low-level-retries", "10"]
+                if os.environ.get("MEDIA_DELETE_FTPS_CA"):
+                    ftps_args += ["--ca-cert", os.environ["MEDIA_DELETE_FTPS_CA"]]
+                stores["ftps"] = RcloneStore("ftps", f"{ftps}:{env('MEDIA_DELETE_FTPS_DEST')}",
+                                             f"{ftps}:{env('MEDIA_DELETE_FTPS_TRASH', '.media-trash')}", ftps_args)
+            else:
+                self.problems.append("FTPS ist eingerichtet, aber sein Login fehlt in diesem Lauf")
+        return stores
+
+    def ftps_remote(self) -> str | None:
+        if os.environ.get("MEDIA_DELETE_FTPS_REMOTE"):  # tests: a ready remote name
+            return os.environ["MEDIA_DELETE_FTPS_REMOTE"]
+        host, user = os.environ.get("MEDIA_INGEST_FTPS_HOST"), os.environ.get("MEDIA_INGEST_FTPS_USER")
+        pw = Path(os.environ.get("CREDENTIALS_DIRECTORY", "/nonexistent")) / "ftps-password"
+        if not (host and user and pw.is_file()):
+            return None
+        obscured = subprocess.run(["rclone", "obscure", "-"], input=pw.read_text(), capture_output=True,
+                                  text=True, check=False)
+        if obscured.returncode:
+            return None
+        os.environ.update({
+            "RCLONE_CONFIG_MEDIADELFTPS_TYPE": "ftp", "RCLONE_CONFIG_MEDIADELFTPS_HOST": host,
+            "RCLONE_CONFIG_MEDIADELFTPS_PORT": os.environ.get("MEDIA_INGEST_FTPS_PORT", "21"),
+            "RCLONE_CONFIG_MEDIADELFTPS_USER": user, "RCLONE_CONFIG_MEDIADELFTPS_EXPLICIT_TLS": "true",
+            "RCLONE_CONFIG_MEDIADELFTPS_CONCURRENCY": os.environ.get("MEDIA_INGEST_FTPS_CONCURRENCY", "2"),
+            "RCLONE_CONFIG_MEDIADELFTPS_PASS": obscured.stdout.strip()})
+        return "mediadelftps"
+
+    def log(self, event: str, unit: str = "", store: str = "", **detail) -> None:
+        rec = {"ts": self.t.isoformat(), "event": event, **({"unit": unit} if unit else {}),
+               **({"store": store} if store else {}), **detail}
+        self.events.append(rec)
+        print(" ".join(f"{k}={v}" for k, v in rec.items() if k != "ts"))
+
+    def list_stores(self) -> tuple[dict[str, dict[str, int]], set[str]]:
+        listings, fresh = {}, set()
+        for name, store in self.stores.items():
+            try:
+                listings[name] = store.list(self.cats)
+                fresh.add(name)
+                self.state["cache"][name] = {"at": self.t.isoformat(), "files": listings[name]}
+            except Unavailable as e:
+                cached = self.state["cache"].get(name)
+                if cached:
+                    listings[name] = cached["files"]
+                self.problems.append(f"{STORE_LABELS[name]} nicht lesbar: {e}")
+                self.log("list-failed", store=name, error=str(e))
+        return listings, fresh
+
+    # ticks and plan
+    def update_ticks(self, boxes: dict, items: dict) -> None:
+        ticks = self.state["ticks"]
+        for unit in list(ticks):
+            keep, delete = boxes.get(unit, (False, False))
+            if not delete or keep or unit not in items:
+                self.log("untick" if unit in items else "tick-dropped", unit)
+                del ticks[unit]
+        for unit, (keep, delete) in boxes.items():
+            if delete and not keep and unit in items and unit not in ticks and unit not in self.state["jobs"]:
+                ticks[unit] = {"since": self.t.isoformat(), "bytes": item_bytes(items[unit]),
+                               "is_dir": items[unit]["is_dir"]}
+                self.log("tick", unit, bytes=ticks[unit]["bytes"])
+
+    def due(self) -> list[str]:
+        return sorted(u for u, t in self.state["ticks"].items()
+                      if dt.datetime.fromisoformat(t["since"]) + self.grace <= self.t)
+
+    @staticmethod
+    def fingerprint(units: list[str]) -> str:
+        return hashlib.sha256("\n".join(sorted(units)).encode()).hexdigest()[:12]
+
+    def start_jobs(self, due: list[str], confirm, fresh: set[str], conflicts: list[str]) -> str | None:
+        """Turn due ticks into jobs; returns the fingerprint a confirm box must carry, if one is needed."""
+        if not due:
+            return None
+        if conflicts:
+            self.notes.append("Löschungen angehalten: Syncthing-Konfliktdatei vorhanden")
+            return None
+        missing = set(self.stores) - fresh
+        if missing:
+            self.notes.append("Löschungen warten: " + ", ".join(STORE_LABELS[n] for n in sorted(missing))
+                              + " nicht lesbar")
+            return None
+        total = sum(self.state["ticks"][u]["bytes"] for u in due)
+        fp = self.fingerprint(due)
+        if len(due) > self.cap_items or total > self.cap_bytes:
+            if not (confirm and confirm[0] and confirm[1] == fp):
+                self.log("cap", count=len(due), bytes=total, fingerprint=fp)
+                return fp
+            self.log("confirmed", count=len(due), bytes=total, fingerprint=fp)
+        for unit in due:
+            tick = self.state["ticks"].pop(unit)
+            legs = {name: {"status": "pending", "attempts": 0} for name in self.stores}
+            self.state["jobs"][unit] = {"started": self.t.isoformat(), "day": self.t.date().isoformat(),
+                                        "is_dir": tick["is_dir"], "bytes": tick["bytes"],
+                                        "ticked": tick["since"], "legs": legs}
+            self.log("job", unit, bytes=tick["bytes"])
+        return None
+
+    # deletion legs
+    def leg_error(self, unit: str, store: str, msg: str) -> None:
+        leg = self.state["jobs"][unit]["legs"][store]
+        leg.update(status="error", attempts=leg["attempts"] + 1, last=self.t.isoformat(), msg=msg)
+        self.log("leg-error", unit, store, error=msg, attempts=leg["attempts"])
+
+    def leg_done(self, unit: str, store: str, status: str, **info) -> None:
+        job = self.state["jobs"][unit]
+        job["legs"][store].update(status=status, last=self.t.isoformat(), **info)
+        self.log("leg-" + status, unit, store, **info)
+
+    def run_rclone_legs(self, name: str, listing: dict[str, int]) -> None:
+        store = self.stores[name]
+        todo = [u for u, j in self.state["jobs"].items() if j["legs"].get(name, {}).get("status") in ("pending",
+                                                                                                        "error")]
+        if not todo:
+            return
+        moved = {}
+        for unit in todo:
+            job = self.state["jobs"][unit]
+            before = files_of(unit, job["is_dir"], listing)
+            if not before:
+                self.leg_done(unit, name, "absent")
+                continue
+            ok, msg = store.trash(unit, job["is_dir"], job["day"])
+            if not ok:
+                self.leg_error(unit, name, msg)
+                continue
+            moved[unit] = before
+        if not moved:
+            return
+        try:
+            after = store.list(self.cats)
+        except Unavailable as e:
+            for unit in moved:
+                self.leg_error(unit, name, f"Kontrolle nicht möglich: {e}")
+            return
+        self.state["cache"][name] = {"at": self.t.isoformat(), "files": after}
+        for unit, before in moved.items():
+            job = self.state["jobs"][unit]
+            left = files_of(unit, job["is_dir"], after)
+            if left:
+                self.leg_error(unit, name, f"noch {len(left)} Dateien vorhanden")
+                continue
+            try:
+                trashed = store.trashed(unit, job["is_dir"], job["day"])
+            except Unavailable:
+                trashed = {}
+            if sum(trashed.values()) < sum(before.values()):
+                self.log("trash-short", unit, name, before=sum(before.values()), trashed=sum(trashed.values()))
+            self.leg_done(unit, name, "done", files=len(before), bytes=sum(before.values()))
+
+    def finish_jobs(self) -> None:
+        for unit, job in list(self.state["jobs"].items()):
+            legs = job["legs"]
+            if all(leg["status"] in ("done", "absent") for leg in legs.values()):
+                del self.state["jobs"][unit]
+                self.state["done"][unit] = {"at": self.t.isoformat(), "bytes": job["bytes"], "legs": legs}
+                with (self.state_dir / "tombstones.tsv").open("a") as f:
+                    f.write(f"{self.t.isoformat()}\t{unit}\n")
+                self.log("deleted", unit, bytes=job["bytes"])
+                continue
+            for name, leg in legs.items():
+                if leg["status"] == "error" and leg["attempts"] >= self.error_alert:
+                    self.problems.append(f"{label(unit)}: {STORE_LABELS[name]} scheitert ({leg['attempts']}x): "
+                                         f"{leg.get('msg', '')}")
+        cutoff = self.t - dt.timedelta(days=self.trash_days)
+        for unit in [u for u, d in self.state["done"].items() if dt.datetime.fromisoformat(d["at"]) < cutoff]:
+            del self.state["done"][unit]
+
+    def purge(self) -> None:
+        today = self.t.date()
+        if self.state.get("purged") == today.isoformat():
+            return
+        for name, store in self.stores.items():
+            if isinstance(store, RcloneStore):
+                for d in store.purge(self.trash_days, today):
+                    self.log("purge", store=name, day=d)
+        self.state["purged"] = today.isoformat()
+
+    def dlna_reindex(self, fresh: set[str]) -> None:
+        """Rebuild the FRITZ media server index (what the TV sees over DLNA) when the FRITZ library changed.
+
+        The FRITZ!Box does not index files written over FTP by itself; fetching its `.start_indexation.mp3`
+        (MEDIA_DELETE_DLNA_REINDEX_URL) starts a rebuild. At most one per MEDIA_DELETE_DLNA_MIN_HOURS; a failed
+        or deferred trigger is retried on the next run (m11x away from home cannot reach it).
+        """
+        if not self.dlna_url or "ftps" not in fresh:
+            return
+        files = self.state["cache"]["ftps"]["files"]
+        sig = hashlib.sha256(json.dumps(sorted(files.items())).encode()).hexdigest()[:16]
+        dlna = self.state.setdefault("dlna", {})
+        if dlna.get("sig") == sig:
+            return
+        if dlna.get("at") and self.t - dt.datetime.fromisoformat(dlna["at"]) < self.dlna_gap:
+            return
+        try:
+            with urllib.request.urlopen(self.dlna_url, timeout=10) as r:
+                r.read(1)
+        except OSError as e:
+            self.log("dlna-reindex-failed", error=str(e))
+            self.notes.append("FRITZ-Medienindex nicht erreichbar: Neuaufbau beim nächsten Lauf")
+            return
+        dlna.update(sig=sig, at=self.t.isoformat())
+        self.log("dlna-reindex", files=len(files))
+        self.notes.append("FRITZ-Medienindex wird neu aufgebaut (der Fernseher zeigt die Änderungen danach)")
+
+    # note
+    def render(self, items: dict, boxes: dict, listings: dict, fresh: set[str], confirm_fp: str | None,
+               conflicts: list[str]) -> str:
+        out = ["---", "generated-by: media-delete (m11x, Ansible role media_ingest)", "---", "# Medienliste",
+               "Gesehen? Beim Eintrag `delete` abhaken. Nach "
+               f"{self.grace.total_seconds() / 3600:.0f} h verschwindet er von allen Speichern "
+               f"(OneDrive und FRITZ; zuerst {self.trash_days} Tage im Papierkorb). Bis dahin hebt Weg-Haken den "
+               "Plan auf. `keep` und `delete` zusammen heißt behalten. Der Job schreibt diese Datei neu: nur die "
+               "Haken ändern.", "## Status"]
+        stores_line = []
+        for name in self.stores:
+            files = listings.get(name, {})
+            at = self.state["cache"].get(name, {}).get("at", "")
+            stamp = "" if name in fresh else f", Stand {at[:16].replace('T', ' ')}" if at else ", nie gelesen"
+            stores_line.append(f"{STORE_LABELS[name]} {len(files)} Dateien, {gb(sum(files.values()))}{stamp}")
+        out.append(f"- Lauf {self.t.strftime('%Y-%m-%d %H:%M')}: " + "; ".join(stores_line))
+        for c in conflicts:
+            out.append(f"- Konfliktdatei `{c}`: bitte zusammenführen und löschen; bis dahin wird nichts gelöscht")
+        for p in self.problems + self.notes:
+            out.append(f"- {p}")
+        out.append("## Geplante Löschungen")
+        planned = sorted(self.state["ticks"].items(), key=lambda kv: kv[1]["since"])
+        if not planned and not confirm_fp:
+            out.append("- keine")
+        for unit, tick in planned:
+            when = dt.datetime.fromisoformat(tick["since"]) + self.grace
+            due = " (fällig)" if when <= self.t else ""
+            out.append(f"- {label(unit)} ({LABELS.get(unit.split('/')[0], unit.split('/')[0])}, "
+                       f"{gb(tick['bytes'])}): löscht ab {when.strftime('%Y-%m-%d %H:%M')}{due}")
+        if confirm_fp:
+            due = self.due()
+            total = sum(self.state["ticks"][u]["bytes"] for u in due)
+            out.append(f"- [ ] confirm: alle {len(due)} fälligen Einträge löschen ({gb(total)}; Grenze "
+                       f"{self.cap_items} Einträge oder {gb(self.cap_bytes)}) <!-- md-confirm:{confirm_fp} -->")
+        if self.state["jobs"] or self.state["done"]:
+            out.append("## Gelöscht (im Papierkorb)")
+            for unit, job in sorted(self.state["jobs"].items()):
+                legs = ", ".join(f"{STORE_LABELS[n]} {self.leg_word(leg)}" for n, leg in job["legs"].items())
+                out.append(f"- {label(unit)} ({gb(job['bytes'])}): {legs}")
+            for unit, done in sorted(self.state["done"].items(), key=lambda kv: kv[1]["at"], reverse=True):
+                out.append(f"- {label(unit)} ({gb(done['bytes'])}): überall gelöscht {done['at'][:10]}")
+        by_cat: dict[str, list[str]] = {}
+        for unit in items:
+            by_cat.setdefault(unit.split("/")[0], []).append(unit)
+        for cat in sorted(by_cat, key=lambda c: LABELS.get(c, c)):
+            out.append(f"## {LABELS.get(cat, cat)}")
+            for unit in sorted(by_cat[cat], key=str.casefold):
+                item = items[unit]
+                files = max(s["files"] for s in item["stores"].values())
+                where = ", ".join(STORE_LABELS[n] for n in self.stores if n in item["stores"])
+                sizes = {s["bytes"] for s in item["stores"].values()}
+                warn = " (Größen ungleich)" if len(sizes) > 1 else ""
+                keep, delete = boxes.get(unit, (False, False))
+                out.append(f"- {label(unit)} · {files} {'Datei' if files == 1 else 'Dateien'} · "
+                           f"{gb(item_bytes(item))} · {where}{warn} {anchor(unit)}")
+                out.append(f"  - [{'x' if keep else ' '}] keep")
+                out.append(f"  - [{'x' if delete else ' '}] delete")
+        return "\n".join(out) + "\n"
+
+    @staticmethod
+    def leg_word(leg: dict) -> str:
+        return {"done": "gelöscht", "absent": "hatte es nicht", "pending": "ausstehend",
+                "error": f"Fehler ({leg.get('attempts', 0)}x)"}[leg["status"]]
+
+    def write_note(self, text: str, read_text: str | None, read_mtime: float | None) -> None:
+        if self.dry:
+            return
+        if self.note.exists():
+            if text == read_text:
+                return
+            st = self.note.stat()
+            own = st.st_mtime == self.state.get("note_mtime")  # unchanged since this job wrote it
+            if not own and time.time() - st.st_mtime < self.quiet:
+                self.log("note-busy", age=int(time.time() - st.st_mtime))
+                return
+            if st.st_mtime != read_mtime or self.note.read_text() != read_text:
+                self.log("note-changed-during-run")
+                return
+        tmp = self.note.with_name(f".syncthing.{self.note.name}.tmp")  # Syncthing ignores its temp pattern
+        tmp.write_text(text)
+        os.replace(tmp, self.note)
+        self.state["note_mtime"] = self.note.stat().st_mtime
+        self.log("note-written", items=text.count("<!-- md:"))
+
+    def save(self) -> None:
+        if self.dry:
+            return
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, indent=1, sort_keys=True))
+        os.replace(tmp, self.state_path)
+        with (self.state_dir / "log.jsonl").open("a") as f:
+            for rec in self.events:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def ping(self) -> None:
+        url = os.environ.get("HC_URL", "")
+        if not url or self.dry:
+            return
+        body = "\n".join(self.problems) or "\n".join(f"{e['event']} {e.get('unit', '')}" for e in self.events
+                                                     if e["event"] in ("job", "deleted", "leg-error")) or "ok"
+        try:
+            urllib.request.urlopen(urllib.request.Request(url + ("/fail" if self.problems else ""),
+                                                          data=body.encode(), method="POST"), timeout=15)
+        except OSError as e:
+            print(f"healthcheck ping failed: {e}")
+
+    def run(self) -> int:
+        read_text = self.note.read_text() if self.note.exists() else None
+        read_mtime = self.note.stat().st_mtime if read_text is not None else None
+        stem = self.note.stem
+        conflicts = sorted(p.name for p in self.note.parent.glob(f"{stem}.sync-conflict-*"))
+        boxes, confirm = parse_note(read_text or "")
+        listings, fresh = self.list_stores()
+        open_units = set(self.state["jobs"])
+        items = {u: i for u, i in build_items(listings, self.series).items() if u not in open_units}
+        self.update_ticks(boxes, items)
+        if self.dry:
+            due = self.due()
+            print(f"dry run: {len(items)} items, {len(self.state['ticks'])} ticked, due: {due}, "
+                  f"open jobs: {sorted(open_units)}")
+            return 0
+        confirm_fp = self.start_jobs(self.due(), confirm, fresh, conflicts)
+        for name in ("onedrive", "ftps"):
+            if name in self.stores and name in fresh:
+                self.run_rclone_legs(name, listings[name])
+        self.finish_jobs()
+        self.purge()
+        self.dlna_reindex(fresh)
+        listings = {n: self.state["cache"][n]["files"] for n in self.state["cache"] if n in self.stores}
+        items = {u: i for u, i in build_items(listings, self.series).items() if u not in self.state["jobs"]}
+        self.write_note(self.render(items, boxes, listings, fresh, confirm_fp, conflicts), read_text, read_mtime)
+        self.save()
+        self.ping()
+        return 1 if self.problems else 0
+
+
+def tombstoned(state_dir: Path, path: str, days: int) -> bool:
+    f = state_dir / "tombstones.tsv"
+    if not f.exists():
+        return False
+    cutoff = now() - dt.timedelta(days=days)
+    for line in f.read_text().splitlines():
+        ts, _, unit = line.partition("\t")
+        if (path == unit or path.startswith(unit + "/")) and dt.datetime.fromisoformat(ts) >= cutoff:
+            return True
+    return False
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Delete watched media on every store (see the file header).")
+    ap.add_argument("--dry-run", action="store_true", help="list and plan only: no store, note or state change")
+    sub = ap.add_subparsers(dest="cmd")
+    t = sub.add_parser("tombstoned", help="exit 0 when the path (or a parent item) was deleted in the last N days")
+    t.add_argument("path")
+    t.add_argument("--days", type=int, default=30)
+    a = ap.parse_args()
+    state_dir = Path(env("MEDIA_DELETE_STATE"))
+    if a.cmd == "tombstoned":
+        return 0 if tombstoned(state_dir, a.path, a.days) else 1
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with (state_dir / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another media-delete run is active")
+            return 0
+        return Run(a.dry_run).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2,7 +2,7 @@
 # media_ingest: an inbox folder per library section; a timer uploads finished files from it into a OneDrive
 # media library and, optionally, into a second library on an FTPS server (rclone copy to each target), and deletes
 # the local copy only after every target holds it (OneDrive: hash check, FTPS: size). Never `rclone sync`, never a
-# remote delete. The OneDrive login is the owner's: `media-ingest-auth` (installed
+# remote delete (the upload; media-delete below is the one controlled delete path). The OneDrive login is the owner's: `media-ingest-auth` (installed
 # by this role) creates the rclone remote in a config of its own (0600, outside git); until it exists every run
 # only logs "waiting for authorization". Removal by hand: systemctl disable --now media-ingest.timer; rm -rf
 # /etc/media-ingest /var/cache/media-ingest /etc/systemd/system/media-ingest.{service,timer}
@@ -62,3 +62,35 @@ media_ingest_ftps_password: ""
 media_ingest_ftps_dest: ""               # folder on the server; the mapped inbox folders land below it
 media_ingest_ftps_ca_src: ""
 media_ingest_ftps_concurrency: 2         # FTP connections of the rclone size check (home routers allow few)
+
+# ---- media-delete: "delete after watching" (Peter, 2026-12-13) ----
+# A generated Obsidian note lists every item of the library (movie, season folder, loose episode, single-season
+# folder) with `keep` and `delete` boxes; an item ticked `delete` (and not `keep`) for the grace period is moved to
+# a dated trash on every store (OneDrive and FTPS), verified gone, then tombstoned. No htpc leg (Peter, 2026-12-13:
+# the htpc retires; the TV streams from the FRITZ media server over DLNA, the phones download from OneDrive and
+# keep their downloads).
+# Replaces the "never delete" rule of the mirror for this one controlled path. Details in files/media-delete.
+media_ingest_delete_enabled: false
+media_ingest_delete_note: ""             # absolute path of the note in a Syncthing-shared vault (required)
+media_ingest_delete_categories: [anime, documentary, movies, tv]   # top folders of the store layout
+media_ingest_delete_series: [anime, tv]  # categories whose items are season folders
+media_ingest_delete_schedule: "*:07/30"  # OnCalendar
+media_ingest_delete_grace_hours: 72      # from the first run that sees the tick; unticking before undoes it
+media_ingest_delete_cap_items: 10        # more due items (or GB) than this need a confirm box in the note
+media_ingest_delete_cap_gb: 20
+media_ingest_delete_trash_days: 14       # dated trash folders older than this are purged
+media_ingest_delete_od_trash: .media-trash      # trash folder at the OneDrive remote's root (outside the library)
+media_ingest_delete_od_hard_purge: true  # purge skips the OneDrive recycle bin (it counts against the quota)
+# FTPS trash: inside the destination (a dot folder, which the lists skip), since a FRITZ!Box FTP root is virtual
+# and a rename from a USB drive to another top folder fails ("550 rename: Cross-device link")
+media_ingest_delete_ftps_trash: "{{ (media_ingest_ftps_dest ~ '/.media-trash') if media_ingest_ftps_dest | length > 0
+  else '.media-trash' }}"
+media_ingest_delete_quiet_minutes: 10    # the note is not rewritten within this time after an edit
+media_ingest_delete_error_alert_attempts: 3
+media_ingest_delete_hc_url: ""           # Healthchecks ping URL (from the controller env, never in git)
+# FRITZ media server index rebuild (the TV's DLNA view; FTP writes are not indexed by themselves): the URL of the
+# box's "Indexierung starten" item, http://<fritzbox>:49200/AUDIO/DLNA-1-0/.start_indexation.mp3; fetched when the
+# FTPS library changed (uploads or deletions), at most once per min_hours. Empty = off.
+media_ingest_delete_dlna_reindex_url: ""
+media_ingest_delete_dlna_min_hours: 2
+media_ingest_delete_memory_max: 300M

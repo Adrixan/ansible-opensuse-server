@@ -1,0 +1,88 @@
+---
+# media-delete (defaults/main.yml, files/media-delete): note-driven deletion on every store.
+- name: Check the media-delete settings
+  ansible.builtin.assert:
+    that:
+      - media_ingest_delete_note is match('^/.+\.md$')
+      - media_ingest_delete_note.startswith(media_ingest_home ~ '/')
+      - media_ingest_delete_categories | select('match', '^[a-z0-9_-]+$') | list | length
+        == media_ingest_delete_categories | length
+      - media_ingest_delete_grace_hours | int >= 1
+      - media_ingest_delete_cap_items | int >= 1
+      - media_ingest_delete_trash_days | int >= 1
+      - media_ingest_delete_od_trash is match('^[^/:][^:]*$')
+      - media_ingest_delete_ftps_trash is match('^[^/:][^:]*$')
+      - media_ingest_delete_od_trash != media_ingest_dest
+      - media_ingest_delete_ftps_trash != media_ingest_ftps_dest
+      - not media_ingest_delete_od_trash.startswith(media_ingest_dest ~ '/')
+        or media_ingest_delete_od_trash[(media_ingest_dest | length) + 1:] is match('^\\.')
+      - not media_ingest_delete_ftps_trash.startswith(media_ingest_ftps_dest ~ '/')
+        or media_ingest_delete_ftps_trash[(media_ingest_ftps_dest | length) + 1:] is match('^\\.')
+      - media_ingest_delete_dlna_reindex_url == '' or media_ingest_delete_dlna_reindex_url is match('^https?://[^\\s]+$')
+    fail_msg: >-
+      media-delete needs an absolute .md note path below the owner's home, simple category names, a grace period
+      and cap of at least 1, trash folders outside the libraries (or a dot folder directly inside them), and an
+      http(s) URL or nothing for the DLNA index rebuild
+
+- name: Create the note folder
+  ansible.builtin.file:
+    path: "{{ media_ingest_delete_note | dirname }}"
+    state: directory
+    owner: "{{ media_ingest_user }}"
+    group: "{{ media_ingest_group }}"
+    mode: '0755'
+
+- name: Write the media-delete settings
+  ansible.builtin.template:
+    src: media-delete.conf.j2
+    dest: /etc/media-ingest/media-delete.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Write the media-delete Healthchecks ping URL (root only, read by systemd)
+  ansible.builtin.copy:
+    dest: /etc/media-ingest/media-delete-hc.env
+    owner: root
+    group: root
+    mode: '0600'
+    content: "HC_URL={{ media_ingest_delete_hc_url }}\n"
+  no_log: true
+  when: media_ingest_delete_hc_url | length > 0
+
+- name: Remove the files of the dropped htpc leg (Peter, 2026-12-13)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/media-ingest/htpc_ed25519
+    - /etc/media-ingest/htpc_ed25519.pub
+    - /etc/media-ingest/htpc_known_hosts
+
+- name: Install media-delete
+  ansible.builtin.copy:
+    src: media-delete
+    dest: /usr/local/bin/media-delete
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the media-delete units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [media-delete.service, media-delete.timer]
+  notify: Reload systemd for media-ingest
+
+- name: Apply a pending systemd reload for media-delete
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the media-delete timer
+  ansible.builtin.systemd_service:
+    name: media-delete.timer
+    enabled: true
+    state: started
+  when: not ansible_check_mode
