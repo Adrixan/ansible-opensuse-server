@@ -1,5 +1,11 @@
 # Session Handoff State
 
+## 2026-12-13 15:40 to 16:15: three Healthchecks down (Greeter brief, Peter: "Investigate and fix them")
+- schulpc nightly: failed 10. to 13.12 in the Ansible step (css-what audit, fixed a046312) and 12./13.12 in topgrade (topgrade 18, fb57f0d). Manual run 15:45 (outside the 01-06 reboot window): success ping, check up.
+- m11x topgrade-nightly: topgrade 18 failures, then no ping at all: this morning's unintended topgrade_nightly run on m11x (without env.local) had written `HC_URL=''` and removed services.conf plus the 05/80 service hooks. Rerun from schulpc with m11x.ini and env restored them (second run changed=0); run 16:03 pinged success. Guard merged 11f1feb: the role refuses to blank an existing ping URL.
+- schulpc raid: TRUE alert, left red. md0 [_U] since 2026-11-27, ata1 SSD S/N 210JPDD2560000005049 not detected (hardreset failed at boot), survivor sdc S/N ...5046 SMART PASSED, no errors (CRC count 1). Merge 746cf79 (raid_alerts): smartd warnings of every disk now go to the same check (-M exec mdadm-alert, -M daily, markers in /var/lib/raid-alerts keep the state check red 2 days); smartd test message delivered. Peter's part: replace or reseat the SSD, then mdadm --add. Offered an "acknowledged degraded" mode; not built unless he asks.
+- Open: the schulpc nightly start waits up to 150 min for daily-cloud-sync (259 min on 13.12) and PTSD; not a failure, ends inside the 5 h grace.
+
 ## 2026-12-13 15:00 to 15:30: public key in yadm, atlas status, session end (Peter, directly)
 - Peter added the shared Ed25519 public key to GitLab: the neon-core fetch works again (verified on schulpc).
 - yadm b95299e: `~/.ssh/id_ed25519.pub` is tracked (only the private key travelled in the encrypted archive, so the .pub existed only where the key was made; m11x had none). Synced to m11x with `yadm-sync-all m11x` (same SHA-256 as schulpc). xps13 (off) and the phone take it at their next yadm pull (xps13: ws-sync auto every 4 h; yadm-sync-all takes the tracked copy when an untracked one has the same bytes and stops on a different one).
