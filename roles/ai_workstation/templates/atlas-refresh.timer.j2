@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Nightly atlas rebuild of the code projects (no tokens)
+
+[Timer]
+OnCalendar={{ ai_workstation_atlas_refresh_on_calendar }}
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
