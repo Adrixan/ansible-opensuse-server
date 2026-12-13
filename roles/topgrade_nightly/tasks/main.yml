@@ -250,6 +250,23 @@
     group: root
     mode: '0644'
 
+# A run without the controller env (env.local) would render HC_URL='' and silence the check while the runs go on
+# (m11x, 2026-12-13): refuse to drop a ping URL the host already has.
+- name: Read the current ping URL setting
+  ansible.builtin.command: grep -c "^HC_URL='\\?https://" /etc/topgrade/nightly.conf
+  register: topgrade_nightly_hc_present
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse to remove the Healthchecks ping URL
+  ansible.builtin.assert:
+    that: topgrade_nightly_hc_url | length > 0 or (topgrade_nightly_hc_present.stdout | int) == 0
+    fail_msg: >-
+      This host pings Healthchecks, but topgrade_nightly_hc_url is empty: source ~/.config/ai/env and env.local
+      before the run (or set topgrade_nightly_hc_url explicitly to drop the check)
+    quiet: true
+
 - name: Install the run settings (holds the ping URL)
   ansible.builtin.template:
     src: nightly.conf.j2
