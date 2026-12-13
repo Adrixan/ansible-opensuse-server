@@ -116,8 +116,11 @@
       environment: "{{ android_build_env }}"
       register: android_build_licenses
       changed_when: "'(y/N)' in android_build_licenses.stdout"
-      # yes(1) dies of SIGPIPE when sdkmanager exits; judge the result by sdkmanager's own message
-      failed_when: "'All SDK package licenses accepted' not in android_build_licenses.stdout"
+      # yes(1) dies of SIGPIPE when sdkmanager exits; judge the result by sdkmanager's own message. From
+      # cmdline-tools 24 sdkmanager hands over to the Android CLI, which needs no licence step (2026-12-13).
+      failed_when: >-
+        'All SDK package licenses accepted' not in android_build_licenses.stdout
+        and 'The --licenses option is no longer needed' not in (android_build_licenses.stdout ~ android_build_licenses.stderr)
       when: android_build_accept_licenses | bool and android_build_sdkmanager.stat.exists and not ansible_check_mode
 
     - name: Install or update SDK packages (waits for running builds and emulators)
