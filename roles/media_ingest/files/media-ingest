@@ -129,6 +129,14 @@ copies() { grep -c -e 'Copied (new)' -e 'Copied (replaced' "$1" || true; }
 FTPS_SUFFIX=.media-ingest-partial
 FTPS_TRIES=${MEDIA_INGEST_FTPS_TRIES:-60}         # curl connections per file
 FTPS_SLEEP=${MEDIA_INGEST_FTPS_RETRY_SLEEP:-30}   # seconds between connections after a failure
+# Some home routers (FRITZ!Box) cut an FTPS data connection after about 2 minutes, and a cut upload session
+# can still append buffered data to the file minutes later. Each transfer therefore ends itself before the
+# cut (curl --max-time, then resume), and a resumed upload must keep its size for FTPS_SETTLE seconds.
+FTPS_MAXTIME=${MEDIA_INGEST_FTPS_MAX_TIME:-90}    # seconds per transfer connection
+FTPS_SETTLE=${MEDIA_INGEST_FTPS_SETTLE:-120}      # seconds a resumed upload must keep its size
+ftps_pause() {  # <curl exit code>: short pause after our own --max-time stop, longer after a failure
+  if [ "$1" -eq 28 ]; then sleep 2; else sleep "$FTPS_SLEEP"; fi
+}
 ftps_init() {  # curl options and a root-only curl config with the login (never on the command line)
   local pw user
   pw=$(cat "$FTPS_PWFILE") || return 1
@@ -177,7 +185,7 @@ ftps_cmd() {  # raw FTP commands (paths below the login folder)
   return 1
 }
 ftps_put() {  # <local file> <server path>: 0 = on the server with the same size
-  local lf=$1 rp=$2 size cur part n resumed=false
+  local lf=$1 rp=$2 size cur part n rc resumed=false
   case $rp in *$'\r'* | *$'\n'*) log "FTPS: skipped a name with a line break"; return 1 ;; esac
   size=$(stat -c %s "$lf") || return 1
   cur=$(ftps_size "$rp") || { log "FTPS: no answer for $rp"; return 1; }
@@ -196,14 +204,34 @@ ftps_put() {  # <local file> <server path>: 0 = on the server with the same size
     fi
   fi
   for ((n = 1; n <= FTPS_TRIES; n++)); do
-    curl "${CURL[@]}" --ftp-create-dirs -C - -T "$lf" "$FTPS_URL/$(urlenc "$part")" && break
+    curl "${CURL[@]}" --max-time "$FTPS_MAXTIME" --ftp-create-dirs -C - -T "$lf" "$FTPS_URL/$(urlenc "$part")"
+    rc=$?
+    [ "$rc" -eq 0 ] && break
     resumed=true
-    sleep "$FTPS_SLEEP"
+    if [ "$rc" -ne 28 ]; then   # a resume fails when the partial is larger than the local file
+      cur=$(ftps_size "$part") || cur=
+      [ -n "$cur" ] && [ "$cur" -gt "$size" ] && break
+    fi
+    ftps_pause "$rc"
   done
   cur=$(ftps_size "$part") || cur=
+  if [ -n "$cur" ] && [ "$cur" -gt "$size" ]; then
+    log "FTPS: $rp grew beyond the local size ($cur of $size bytes, late writes of a cut connection); its partial file is removed and uploaded again next run"
+    ftps_cmd "DELE $part" || true
+    return 1
+  fi
   if [ "$cur" != "$size" ]; then
     log "FTPS: $rp incomplete (${cur:-0} of $size bytes after $n connections), resumed next run"
     return 1
+  fi
+  if $resumed; then
+    sleep "$FTPS_SETTLE"
+    cur=$(ftps_size "$part") || cur=
+    if [ "$cur" != "$size" ]; then
+      log "FTPS: $rp changed to ${cur:-?} bytes after its upload; its partial file is removed and uploaded again next run"
+      ftps_cmd "DELE $part" || true
+      return 1
+    fi
   fi
   if $resumed && ! ftps_verify "$part" "$lf" "$size"; then
     log "FTPS: $rp differs after a resumed upload; its partial file is removed and uploaded again next run"
@@ -224,14 +252,15 @@ ftps_put() {  # <local file> <server path>: 0 = on the server with the same size
   log "FTPS: uploaded $rp ($size bytes, $how)"
 }
 ftps_verify() {  # <server path> <local file> <size>: read back (resumable) and compare byte by byte
-  local back=$work/verify n have=0
+  local back=$work/verify n have=0 rc
   rm -f -- "$back"
   for ((n = 1; n <= FTPS_TRIES; n++)); do
-    curl "${CURL[@]}" -C - -o "$back" "$FTPS_URL/$(urlenc "$1")" >/dev/null 2>&1
+    curl "${CURL[@]}" --max-time "$FTPS_MAXTIME" -C - -o "$back" "$FTPS_URL/$(urlenc "$1")" >/dev/null 2>&1
+    rc=$?
     have=$(stat -c %s "$back" 2>/dev/null || echo 0)
     [ "$have" = "$3" ] && break
     [ "$have" -gt "$3" ] && break
-    sleep "$FTPS_SLEEP"
+    ftps_pause "$rc"
   done
   [ "$have" = "$3" ] && cmp -s -- "$back" "$2"; local rc=$?
   rm -f -- "$back"
