@@ -3,12 +3,18 @@
 [Unit]
 Description=Authelia single sign-on portal (127.0.0.1:{{ auth_portal_port }})
 Documentation=https://www.authelia.com
-After=network-online.target
+After=network-online.target{{ ' valkey-authelia.service' if auth_portal_valkey | bool else '' }}
 Wants=network-online.target
+{% if auth_portal_valkey | bool %}
+Requires=valkey-authelia.service
+{% endif %}
 
 [Service]
 User=authelia
 Group=authelia
+{% if auth_portal_valkey | bool %}
+SupplementaryGroups=valkey
+{% endif %}
 EnvironmentFile={{ auth_portal_conf_dir }}/env
 ExecStart={{ auth_portal_root }}/current/authelia --config {{ auth_portal_conf_dir }}/configuration.yml
 Restart=on-failure

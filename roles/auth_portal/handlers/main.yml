@@ -1,4 +1,11 @@
 ---
+- name: Restart valkey-authelia
+  ansible.builtin.systemd_service:
+    name: valkey-authelia.service
+    state: restarted
+    daemon_reload: true
+  when: not ansible_check_mode   # the unit does not exist yet in a first check run
+
 - name: Restart authelia
   ansible.builtin.systemd_service:
     name: authelia.service

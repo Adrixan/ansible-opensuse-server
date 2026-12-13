@@ -7,7 +7,10 @@
 # - direct (auth_portal_direct: true): Caddy also serves HTTPS on :443 with Let's Encrypt over TLS-ALPN-01 and opens
 #   443/tcp in firewalld zone auth_portal_firewalld_zone. Port 443 must then reach this host from the internet
 #   (router forward) and the hostnames must resolve to it (DNS only, not proxied), or the certificate fails.
-# Sessions live in Authelia's memory (no Redis/Valkey): a restart of Authelia asks for a new login.
+# Sessions: in a dedicated Valkey instance (auth_portal_valkey, default) on a unix socket only (no TCP), persisted
+# to disk (RDB, save 300 1), so a restart of Authelia or of the host keeps the logins; without it they live in
+# Authelia's memory and every restart asks for a new login. The role lifts a workstation_packages lock on valkey;
+# the host must then list valkey in workstation_packages_keep, or that role's next run removes it again.
 # Users: created once with a random password (root-only file auth_portal_conf_dir/initial-password-<user>); later
 # changes in the portal (password, TOTP, passkeys) stay, Ansible never rewrites an existing user.
 # One hostname for everything: the welcome page at /, Authelia at auth_portal_path, each app under its path.
@@ -36,6 +39,11 @@ auth_portal_remember_me: 1M
 auth_portal_root: /opt/authelia
 auth_portal_conf_dir: /etc/authelia
 auth_portal_state_dir: /var/lib/authelia
+# Valkey session store (package valkey; the packaged valkey@ units stay unused)
+auth_portal_valkey: true
+auth_portal_valkey_dir: /var/lib/valkey-authelia
+auth_portal_valkey_socket: /run/valkey-authelia/valkey.sock
+auth_portal_valkey_maxmemory: 16mb
 auth_portal_www: /usr/local/share/auth-portal   # welcome page
 auth_portal_cooldown_hours: 24
 auth_portal_post_hook: true

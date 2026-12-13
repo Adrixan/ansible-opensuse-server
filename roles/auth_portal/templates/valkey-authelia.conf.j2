@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# Session store for Authelia only (role auth_portal): unix socket, no TCP, small, persisted so logins survive
+# restarts of Authelia and of the host.
+port 0
+unixsocket {{ auth_portal_valkey_socket }}
+unixsocketperm 770
+dir {{ auth_portal_valkey_dir }}
+dbfilename sessions.rdb
+save 300 1
+appendonly no
+maxmemory {{ auth_portal_valkey_maxmemory }}
+maxmemory-policy volatile-ttl
+databases 1
+loglevel warning
+logfile ""
+protected-mode yes

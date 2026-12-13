@@ -35,6 +35,11 @@ session:
     - domain: '{{ auth_portal_cookie_domain }}'
       authelia_url: 'https://{{ auth_portal_host }}{{ auth_portal_path }}'
       default_redirection_url: 'https://{{ auth_portal_host }}/'
+{% if auth_portal_valkey | bool %}
+  redis:
+    host: '{{ auth_portal_valkey_socket }}'
+    database_index: 0
+{% endif %}
 regulation:
   max_retries: 5
   find_time: 10m
