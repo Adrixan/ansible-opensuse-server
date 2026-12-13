@@ -33,6 +33,23 @@
     - { key: MDADM_MAIL, value: "" }
   notify: Restart mdmonitor
 
+- name: Create the SMART marker directory
+  ansible.builtin.file:
+    path: /var/lib/raid-alerts
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+# smartd (smartmontools) only mailed root, which nobody reads: every disk's SMART problems go through the same
+# alert program (smartd sets SMARTD_*), repeated daily while they last, so the daily state check stays red.
+- name: Send smartd warnings to the alert program instead of local mail
+  ansible.builtin.lineinfile:
+    path: /etc/smartd.conf
+    regexp: '^DEVICESCAN'
+    line: "DEVICESCAN {{ raid_alerts_smartd_directives }} -m <nomailer> -M exec /usr/local/sbin/mdadm-alert -M daily"
+  notify: Reload smartd
+
 - name: Install the daily state check
   ansible.builtin.copy:
     src: raid-state.service

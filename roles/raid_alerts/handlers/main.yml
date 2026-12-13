@@ -4,3 +4,8 @@
     name: mdmonitor.service
     state: restarted
     daemon_reload: true
+
+- name: Reload smartd
+  ansible.builtin.systemd_service:
+    name: smartd.service
+    state: reloaded

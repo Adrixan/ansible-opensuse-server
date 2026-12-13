@@ -12,7 +12,7 @@ printf '#!/bin/sh\nfor a in "$@"; do last="$a"; done\necho "$last" >>"$CURL_LOG"
 printf '#!/bin/sh\nexit 0\n' >"$T/stub/logger"
 chmod +x "$T/stub/curl" "$T/stub/logger"
 echo "HC_URL=https://hc.example/ping/abc" >"$T/conf"
-export MDADM_ALERT_PATH="$T/stub:/usr/bin:/bin" MDADM_ALERT_CONF="$T/conf" CURL_LOG="$T/curl.log"
+export MDADM_ALERT_PATH="$T/stub:/usr/bin:/bin" MDADM_ALERT_CONF="$T/conf" CURL_LOG="$T/curl.log" MDADM_ALERT_SMART_DIR="$T/smart"
 cat >"$T/good" <<'M'
 Personalities : [raid1]
 md0 : active raid1 sda[0] sdb[1]
@@ -38,5 +38,17 @@ run good TestMessage /dev/md0
 check "TestMessage: log ping" 'grep -qx "https://hc.example/ping/abc/log" "$CURL_LOG"'
 run good RebuildFinished /dev/md0
 check "RebuildFinished on a complete array: success ping" 'grep -qx "https://hc.example/ping/abc" "$CURL_LOG"'
+smart() { : >"$CURL_LOG"; SMARTD_FAILTYPE="$1" SMARTD_DEVICE=/dev/sdc SMARTD_DEVICESTRING="/dev/sdc [SAT]" \
+  SMARTD_MESSAGE="$2" MDSTAT="$T/good" bash "$here/../files/mdadm-alert"; }
+smart EmailTest "test"
+check "smartd EmailTest: log ping, no marker" 'grep -qx "https://hc.example/ping/abc/log" "$CURL_LOG" && [[ ! -e $T/smart/smart-_dev_sdc ]]'
+smart CurrentPendingSector "1 Currently unreadable (pending) sectors"
+check "smartd problem: fail ping" 'grep -qx "https://hc.example/ping/abc/fail" "$CURL_LOG"'
+check "smartd problem: marker written" 'grep -q "CurrentPendingSector" "$T/smart/smart-_dev_sdc"'
+run good --state; rc=$?
+check "complete array but fresh SMART marker: exit 1, fail ping" '[[ $rc -eq 1 ]] && grep -qx "https://hc.example/ping/abc/fail" "$CURL_LOG"'
+touch -d "3 days ago" "$T/smart/smart-_dev_sdc"
+run good --state; rc=$?
+check "SMART marker older than 2 days: removed, success ping" '[[ $rc -eq 0 && ! -e $T/smart/smart-_dev_sdc ]] && grep -qx "https://hc.example/ping/abc" "$CURL_LOG"'
 echo "passed $pass, failed $fail"
 ((fail == 0))

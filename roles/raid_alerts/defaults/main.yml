@@ -1,6 +1,10 @@
 ---
 # raid_alerts: md RAID events and a daily array state check go to a Healthchecks check (Peter, 2026-11-28:
 # mdadm reported the degraded /home array of schulpc only as local root mail, which nobody read).
+# smartd warnings (2026-12-13) take the same path, so a failing disk is reported even while the array is complete.
 # Ping URL from the controller environment (env.local HC_URL_RAID_<HOST>), never in git.
 raid_alerts_hc_url: ""
 raid_alerts_state_on_calendar: "*-*-* 07:45:00"
+# smartd directives for every disk (DEVICESCAN; the package's DEFAULT line adds the self-test schedule and
+# standby handling); the role appends the alert program
+raid_alerts_smartd_directives: "-a"
