@@ -2,3 +2,7 @@
 - name: Reload systemd for media-ingest
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+- name: Reload the curl AppArmor profile
+  ansible.builtin.command: apparmor_parser -r /etc/apparmor.d/curl
+  changed_when: true
