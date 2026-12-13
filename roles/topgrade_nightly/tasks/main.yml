@@ -305,12 +305,19 @@
 - name: Reload systemd before enabling the timer
   ansible.builtin.meta: flush_handlers
 
+# topgrade exits 0 on an unknown config key (it falls back to its defaults), so the output decides.
 - name: Validate the allow-list with a dry run
   ansible.builtin.command: /usr/bin/topgrade --dry-run --config /etc/topgrade/nightly.toml
   environment:
     HOME: /root
     TERM: dumb
+    LC_ALL: C
+    TOPGRADE_SKIP_BRKC_NOTIFY: "true"
+  register: topgrade_nightly_dry_run
   changed_when: false
+  failed_when: >-
+    topgrade_nightly_dry_run.rc != 0 or
+    (topgrade_nightly_dry_run.stdout ~ topgrade_nightly_dry_run.stderr) is search('(?i)deserialize|unknown field|parse error')
   check_mode: false
   when: not ansible_check_mode
 
