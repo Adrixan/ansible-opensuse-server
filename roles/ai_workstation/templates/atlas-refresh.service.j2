@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# Nightly atlas rebuild (ai_workstation tasks/atlas.yml; script: yadm ~/.local/bin/atlas-refresh; plugin: yadm
+# ~/.config/ai/claude-plugins/plugins/atlas). Rebuilds .atlas/atlas.html of every ~/code project that has a
+# model; no network, no LLM, no tokens. Excluded: ~/sync/ai/atlas/exclude.txt and claude-client-init repos.
+[Unit]
+Description=atlas-refresh: rebuild the atlas maps of the code projects
+ConditionPathExists=%h/.local/bin/atlas-refresh
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/atlas-refresh
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=1h
