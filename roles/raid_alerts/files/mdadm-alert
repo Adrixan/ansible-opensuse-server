@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # mdadm-alert: alert program for `mdadm --monitor` (raid_alerts) and the daily array state check.
 #   mdadm-alert <event> <md device> [component]   called by mdadm on an event
-#   mdadm-alert --state                           daily: green only while every array is complete
-# Pings the Healthchecks URL from /etc/raid-alerts.conf: /fail with the event or the degraded arrays,
-# the plain URL when all arrays are complete; TestMessage goes to /log.
+#   mdadm-alert --state                           daily: green only while every array is complete and no
+#                                                 disk reported a SMART problem in the last 2 days
+#   mdadm-alert (no arguments, SMARTD_* set)      smartd's -M exec program: SMART problem of a disk
+# Pings the Healthchecks URL from /etc/raid-alerts.conf: /fail with the event, the degraded arrays or the SMART
+# problem, the plain URL when all is well; TestMessage and smartd's EmailTest go to /log. A SMART problem leaves a
+# marker in SMART_DIR; smartd repeats the warning daily (-M daily), so a marker older than 2 days means it stopped.
 set -uo pipefail
 export PATH=${MDADM_ALERT_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
 HC_URL=""
 CONF=${MDADM_ALERT_CONF:-/etc/raid-alerts.conf}
 MDSTAT=${MDSTAT:-/proc/mdstat}
+SMART_DIR=${MDADM_ALERT_SMART_DIR:-/var/lib/raid-alerts}
 # shellcheck source=/dev/null
 [[ -r $CONF ]] && . "$CONF"
 ping_hc() { # ping_hc <suffix|""> <body>
@@ -18,13 +22,34 @@ ping_hc() { # ping_hc <suffix|""> <body>
 degraded() { # prints one line per array with a missing or failed member
   awk '/^md[0-9]+ :/ {dev=$1; line=$0} /\[[U_]+\]/ { if ($0 ~ /_/ || line ~ /\(F\)/) print dev": "line" "$NF }' "$MDSTAT"
 }
+smart_problems() { # prints the SMART markers of the last 2 days, removes older ones
+  [[ -d $SMART_DIR ]] || return 0
+  find "$SMART_DIR" -maxdepth 1 -name 'smart-*' -type f -mmin +2880 -delete
+  find "$SMART_DIR" -maxdepth 1 -name 'smart-*' -type f -exec cat {} +
+}
 host=$(uname -n)
+if [[ $# -eq 0 && -n ${SMARTD_FAILTYPE:-} ]]; then
+  dev=${SMARTD_DEVICE:-unknown}
+  logger -t mdadm-alert "smartd $SMARTD_FAILTYPE on $dev: ${SMARTD_MESSAGE:-}"
+  if [[ $SMARTD_FAILTYPE == EmailTest ]]; then
+    ping_hc log "$host: smartd test message for ${SMARTD_DEVICESTRING:-$dev}"; exit 0
+  fi
+  mkdir -p "$SMART_DIR"   # the role creates it 0700
+  printf '%s SMART %s on %s: %s\n' "$(date -Is)" "$SMARTD_FAILTYPE" "${SMARTD_DEVICESTRING:-$dev}" "${SMARTD_MESSAGE:-}" \
+    >"$SMART_DIR/smart-${dev//\//_}"
+  ping_hc fail "$host: SMART problem ($SMARTD_FAILTYPE) on ${SMARTD_DEVICESTRING:-$dev}
+${SMARTD_MESSAGE:-}
+${SMARTD_DEVICEINFO:-}"
+  exit 0
+fi
 if [[ ${1:-} == --state ]]; then
-  bad=$(degraded)
-  if [[ -n $bad ]]; then ping_hc fail "$host: degraded md array(s):
+  bad=$(degraded) smart=$(smart_problems)
+  if [[ -n $bad || -n $smart ]]; then ping_hc fail "$host: ${bad:+degraded md array(s):
 $bad
-$(cat "$MDSTAT")"; exit 1; fi
-  ping_hc "" "$host: all md arrays complete"; exit 0
+$(cat "$MDSTAT")
+}${smart:+SMART problems (last 2 days):
+$smart}"; exit 1; fi
+  ping_hc "" "$host: all md arrays complete, no SMART problems"; exit 0
 fi
 event=${1:-unknown} dev=${2:-} comp=${3:-}
 logger -t mdadm-alert "event $event on $dev ${comp}"
