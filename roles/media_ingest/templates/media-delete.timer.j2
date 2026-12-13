@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Delete watched media on every store ({{ media_ingest_delete_schedule }})
+
+[Timer]
+OnCalendar={{ media_ingest_delete_schedule }}
+RandomizedDelaySec=60
+Persistent=false
+
+[Install]
+WantedBy=timers.target

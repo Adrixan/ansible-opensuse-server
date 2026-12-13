@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+# media-delete settings (role media_ingest); read by media-delete.service. No secrets: the OneDrive token is in
+# MEDIA_DELETE_CONFIG, the FTPS login in ftps.env and the ftps-password credential, the ping URL in
+# media-delete-hc.env (root only).
+MEDIA_DELETE_NOTE={{ media_ingest_delete_note | quote }}
+MEDIA_DELETE_STATE=/var/lib/media-delete
+MEDIA_DELETE_CACHE=/var/cache/media-delete
+MEDIA_DELETE_CATEGORIES={{ media_ingest_delete_categories | join(' ') | quote }}
+MEDIA_DELETE_SERIES={{ media_ingest_delete_series | join(' ') | quote }}
+MEDIA_DELETE_GRACE_HOURS={{ media_ingest_delete_grace_hours | int }}
+MEDIA_DELETE_CAP_ITEMS={{ media_ingest_delete_cap_items | int }}
+MEDIA_DELETE_CAP_GB={{ media_ingest_delete_cap_gb }}
+MEDIA_DELETE_TRASH_DAYS={{ media_ingest_delete_trash_days | int }}
+MEDIA_DELETE_QUIET_MINUTES={{ media_ingest_delete_quiet_minutes | int }}
+MEDIA_DELETE_ERROR_ALERT_ATTEMPTS={{ media_ingest_delete_error_alert_attempts | int }}
+MEDIA_DELETE_CONFIG={{ (media_ingest_config_dir ~ '/rclone.conf') | quote }}
+MEDIA_DELETE_REMOTE={{ media_ingest_remote | quote }}
+MEDIA_DELETE_DEST={{ media_ingest_dest | quote }}
+MEDIA_DELETE_OD_TRASH={{ media_ingest_delete_od_trash | quote }}
+MEDIA_DELETE_OD_HARD_PURGE={{ media_ingest_delete_od_hard_purge | bool | lower }}
+MEDIA_DELETE_FTPS_ENABLED={{ media_ingest_ftps_enabled | bool | lower }}
+MEDIA_DELETE_FTPS_DEST={{ media_ingest_ftps_dest | quote }}
+MEDIA_DELETE_FTPS_TRASH={{ media_ingest_delete_ftps_trash | quote }}
+MEDIA_DELETE_FTPS_CA={{ '/etc/media-ingest/ftps-ca.pem' if media_ingest_ftps_ca_src | length > 0 else '' }}
+MEDIA_INGEST_FTPS_CONCURRENCY={{ media_ingest_ftps_concurrency | int }}
+MEDIA_DELETE_DLNA_REINDEX_URL={{ media_ingest_delete_dlna_reindex_url | quote }}
+MEDIA_DELETE_DLNA_MIN_HOURS={{ media_ingest_delete_dlna_min_hours }}
