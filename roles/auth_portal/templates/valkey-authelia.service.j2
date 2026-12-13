@@ -1,0 +1,44 @@
+# {{ ansible_managed }}
+# Valkey session store for Authelia (role auth_portal): unix socket {{ auth_portal_valkey_socket }} only.
+[Unit]
+Description=Valkey session store for Authelia (unix socket only)
+After=local-fs.target
+
+[Service]
+Type=notify
+User=valkey
+Group=valkey
+RuntimeDirectory={{ auth_portal_valkey_socket | dirname | basename }}
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/valkey-server /etc/valkey/authelia.conf --supervised systemd --daemonize no
+Restart=on-failure
+RestartSec=5
+MemoryMax=64M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths={{ auth_portal_valkey_dir }}
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,9 @@
 ---
 # auth_portal: Authelia behind the distribution's Caddy (see defaults/main.yml for the two ways in).
 # Removal by hand: systemctl disable --now authelia caddy; rm -rf /opt/authelia /etc/authelia /var/lib/authelia
-# /etc/systemd/system/authelia.service /etc/topgrade/post.d/72-authelia /usr/local/sbin/authelia-update.
+# /etc/systemd/system/authelia.service /etc/topgrade/post.d/72-authelia /usr/local/sbin/authelia-update;
+# Valkey store: systemctl disable --now valkey-authelia; rm -rf /etc/systemd/system/valkey-authelia.service
+# /etc/valkey/authelia.conf auth_portal_valkey_dir.
 - name: Check the portal settings
   ansible.builtin.assert:
     that:
@@ -17,6 +19,65 @@
   community.general.zypper:
     name: caddy
     state: present
+
+- name: Valkey session store
+  when: auth_portal_valkey | bool
+  block:
+    - name: List the zypper locks
+      ansible.builtin.command: zypper --non-interactive --quiet locks
+      register: auth_portal_zypper_locks
+      changed_when: false
+      check_mode: false
+
+    - name: Note whether valkey is locked
+      ansible.builtin.set_fact:
+        auth_portal_valkey_locked: "{{ auth_portal_zypper_locks.stdout_lines | select('search', '\\|\\s*valkey\\s*\\|') | list | length > 0 }}"
+
+    - name: Lift the workstation_packages lock on valkey (the host lists it in workstation_packages_keep)
+      ansible.builtin.command: zypper --non-interactive removelock valkey
+      register: auth_portal_valkey_unlock
+      changed_when: auth_portal_valkey_unlock.rc == 0
+      when: auth_portal_valkey_locked
+
+    - name: Install Valkey (check mode cannot preview it while the lock is still there)
+      community.general.zypper:
+        name: valkey
+        state: present
+      when: not (ansible_check_mode and auth_portal_valkey_locked)
+
+    - name: Look up the valkey user (the package creates it; absent in check mode on a fresh host)
+      ansible.builtin.getent:
+        database: passwd
+        key: valkey
+        fail_key: false
+
+    - name: Create the Valkey data directory
+      ansible.builtin.file:
+        path: "{{ auth_portal_valkey_dir }}"
+        state: directory
+        owner: valkey
+        group: valkey
+        mode: '0750'
+      when: not ansible_check_mode or (ansible_facts.getent_passwd.valkey | default(none)) is not none
+
+    - name: Write the Valkey configuration
+      ansible.builtin.template:
+        src: valkey-authelia.conf.j2
+        dest: /etc/valkey/authelia.conf
+        owner: root
+        group: valkey
+        mode: '0640'
+      when: not ansible_check_mode or (ansible_facts.getent_passwd.valkey | default(none)) is not none
+      notify: Restart valkey-authelia
+
+    - name: Install the valkey-authelia unit
+      ansible.builtin.template:
+        src: valkey-authelia.service.j2
+        dest: /etc/systemd/system/valkey-authelia.service
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart valkey-authelia
 
 - name: Create the authelia system user
   ansible.builtin.user:
@@ -221,7 +282,7 @@
     enabled: true
     state: started
     daemon_reload: true
-  loop: [authelia.service, caddy.service]
+  loop: "{{ (['valkey-authelia.service'] if auth_portal_valkey | bool else []) + ['authelia.service', 'caddy.service'] }}"
   when: not ansible_check_mode
 
 - name: Apply pending restarts before the health check
