@@ -32,9 +32,9 @@ STUB=$(cd "$(dirname "$0")" && pwd)/ftps_stub.py
   || { echo "uv environment for the FTPS stub failed"; exit 2; }
 PY=$S/venv/bin/python
 srv_pid=""
-start_ftps() {  # [cut bytes]
+start_ftps() {  # [cut bytes] [late bytes]
   stop_ftps
-  "$PY" -I "$STUB" "$S/ftp" "$PORT" "$S/server.pem" "$S/cred/ftps-password" "${1:-0}" >"$S/stub.out" 2>>"$S/stub.log" &
+  "$PY" -I "$STUB" "$S/ftp" "$PORT" "$S/server.pem" "$S/cred/ftps-password" "${1:-0}" "${2:-0}" >"$S/stub.out" 2>>"$S/stub.log" &
   srv_pid=$!
   for _ in $(seq 1 100); do grep -q ready "$S/stub.out" 2>/dev/null && return 0; sleep 0.2; done
   echo "FTPS stub did not start"; exit 2
@@ -47,7 +47,7 @@ export MEDIA_INGEST_INBOX=$S/inbox MEDIA_INGEST_FOLDERS="Anime Series" MEDIA_ING
   MEDIA_INGEST_FOLDER_MAP="Series=tv" MEDIA_INGEST_FTPS_ENABLED=true MEDIA_INGEST_FTPS_DEST=MEDIABACKUP HC_URL='' \
   MEDIA_INGEST_FTPS_HOST=127.0.0.1 MEDIA_INGEST_FTPS_PORT=$PORT MEDIA_INGEST_FTPS_USER=tester \
   MEDIA_INGEST_FTPS_CA=$S/cert.pem CREDENTIALS_DIRECTORY=$S/cred MEDIA_INGEST_FTPS_TRIES=20 \
-  MEDIA_INGEST_FTPS_RETRY_SLEEP=0
+  MEDIA_INGEST_FTPS_RETRY_SLEEP=0 MEDIA_INGEST_FTPS_SETTLE=0
 mk() { mkdir -p "$(dirname "$1")"; head -c "$2" /dev/urandom >"$1"; touch -d "${3:--30 min}" "$1"; }
 start_ftps
 
@@ -89,6 +89,23 @@ ok "FTPS got the earlier file on retry" '[ -f "$S/ftp/MEDIABACKUP/tv/Show/S01E02
 ok "cut upload resumed to the same bytes" 'cmp -s "$S/ftp/MEDIABACKUP/tv/Show/S01E03.mkv" "$S/orig3"'
 ok "resume was read back" 'grep -q "S01E03.mkv (230000 bytes, [0-9]* connection(s), resumed, read back and compared)" "$S/run3.log"'
 ok "local copies deleted after both" '[ ! -e "$S/inbox/Series/Show/S01E02.mkv" ] && [ ! -e "$S/inbox/Series/Show/S01E03.mkv" ]'
+
+# 3c. cut sessions that append late (FRITZ!Box): the grown partial is caught, removed, the local copy stays;
+# the next run without late writes uploads the file correctly
+start_ftps 50000 16384
+mk "$S/inbox/Series/Show/S01E05.mkv" 230000
+cp -p "$S/inbox/Series/Show/S01E05.mkv" "$S/orig5"
+MEDIA_INGEST_FTPS_SETTLE=4 bash "$BIN" >"$S/run3c.log" 2>&1; rc=$?
+sleep 3
+ok "late append: run fails" '[ $rc -eq 1 ]'
+ok "late append: detected" 'grep -qE "S01E05.mkv (changed to|differs after a resumed upload|grew beyond the local size)" "$S/run3c.log"'
+ok "late append: no grown file under the final name" '[ ! -e "$S/ftp/MEDIABACKUP/tv/Show/S01E05.mkv" ]'
+ok "late append: grown partial removed" '[ -z "$(find "$S/ftp" -name "S01E05.mkv.media-ingest-partial")" ]'
+ok "late append: local copy kept" '[ -f "$S/inbox/Series/Show/S01E05.mkv" ]'
+start_ftps 50000
+bash "$BIN" >"$S/run3d.log" 2>&1; rc=$?
+ok "after late append: next run exits 0" '[ $rc -eq 0 ]'
+ok "after late append: same bytes on FTPS" 'cmp -s "$S/ftp/MEDIABACKUP/tv/Show/S01E05.mkv" "$S/orig5"'
 
 # 3b. a different file of the same name on the server is never overwritten
 start_ftps
