@@ -7,9 +7,10 @@ installs. Writes nothing.
 
 - JDK: Eclipse Temurin GA builds from the Adoptium API (SHA-256 from the API); the newest build whose
   binary is older than the cooldown.
-- Command-line tools: the build published on developer.android.com/studio (the only place Google
-  publishes a SHA-256 for it), cross-checked with the SHA-1 and revision in the repository XML;
-  cooldown from the archive's Last-Modified header.
+- Command-line tools: the newest stable `cmdline-tools;<rev>` in the repository XML, verified with its
+  SHA-1 from the same XML (as sdkmanager does for every SDK package; Peter, 2026-12-13, after Google
+  dropped the SHA-256 from developer.android.com/studio); a SHA-256 is added when that page still lists
+  the same archive with one. Cooldown from the archive's Last-Modified header.
 - SDK packages: newest stable-channel revision in the Google repository XML (system images in the
   sys-img XML of their tag); cooldown from the archive's Last-Modified header. sdkmanager installs
   them and checks the SHA-1 from the same XML (Google publishes no SHA-256 for these archives).
@@ -241,22 +242,40 @@ def studio_cmdline_tools(html: str) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
+def studio_sha256(archive: str, get: Callable[[str], bytes]) -> str | None:
+    """SHA-256 of `archive` from developer.android.com/studio, or None when the page lists none for it."""
+    try:
+        name, sha256 = studio_cmdline_tools(get(STUDIO_PAGE).decode("utf-8", errors="replace"))
+    except PlanError:
+        return None
+    return sha256 if name == archive else None
+
+
 def plan_cmdline_tools(sdk: Path, repo_base: str, schema: str, now: float, cooldown_s: float,
                        get: Callable[[str], bytes], last_modified: Callable[[str], float]) -> dict[str, Any]:
-    archive, sha256 = studio_cmdline_tools(get(STUDIO_PAGE).decode("utf-8", errors="replace"))
     repo = ET.fromstring(get(f"{repo_base}repository2-{schema}.xml"))
-    match = None
+    channel = stable_channel(repo)
+    match: tuple[Revision, dict[str, str]] | None = None
     for pkg in repo.findall("remotePackage"):
-        path = pkg.get("path") or ""
-        if not re.fullmatch(r"cmdline-tools;\d+(\.\d+)*", path):
+        if not re.fullmatch(r"cmdline-tools;\d+(\.\d+)*", pkg.get("path") or ""):
+            continue
+        ref = pkg.find("channelRef")
+        if ref is not None and ref.get("ref") != channel:
             continue
         arch = linux_archive(pkg)
-        if arch and arch["url"] == archive:
-            match = (revision_of(pkg), arch["sha1"])
-            break
+        if arch is None:
+            continue
+        rev = revision_of(pkg)
+        if match is None or rev > match[0]:
+            match = (rev, arch)
     if match is None:
-        raise PlanError(f"{archive} from the studio page is not in the repository XML")
-    rev, sha1 = match
+        raise PlanError("the repository XML lists no stable Linux command-line tools")
+    rev, arch = match
+    archive, sha1 = arch["url"], arch["sha1"]
+    if not re.fullmatch(r"commandlinetools-linux-\d+_latest\.zip", archive):
+        raise PlanError(f"unexpected command-line tools archive name {archive!r}")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha1):
+        raise PlanError(f"{archive} has no SHA-1 in the repository XML")
     props = sdk / "cmdline-tools" / "latest" / "source.properties"
     have = None
     if (sdk / "cmdline-tools" / "latest" / "bin" / "sdkmanager").exists() and props.exists():
@@ -265,6 +284,7 @@ def plan_cmdline_tools(sdk: Path, repo_base: str, schema: str, now: float, coold
     update = have is None or rev > have
     age = now - last_modified(url) if update else None
     deferred = bool(update and age is not None and age < cooldown_s)
+    sha256 = studio_sha256(archive, get) if update and not deferred else None
     return {
         "archive": archive, "url": url, "sha256": sha256, "sha1": sha1,
         "revision": fmt_rev(rev), "installed": fmt_rev(have) if have else None,

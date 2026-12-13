@@ -1,11 +1,13 @@
 ---
-# Command-line tools into sdk/cmdline-tools/latest; SHA-256 from developer.android.com, SHA-1 from the
-# repository XML, swapped under both kit locks.
-- name: Download the command-line tools {{ android_build_plan.cmdline_tools.archive }} (SHA-256 from developer.android.com)
+# Command-line tools into sdk/cmdline-tools/latest; SHA-1 from the repository XML (plus a SHA-256 when
+# developer.android.com still lists one for the archive), swapped under both kit locks.
+- name: Download the command-line tools {{ android_build_plan.cmdline_tools.archive }}
   ansible.builtin.get_url:
     url: "{{ android_build_plan.cmdline_tools.url }}"
     dest: "{{ android_build_downloads_dir }}/{{ android_build_plan.cmdline_tools.archive }}"
-    checksum: "sha256:{{ android_build_plan.cmdline_tools.sha256 }}"
+    checksum: >-
+      {{ 'sha256:' ~ android_build_plan.cmdline_tools.sha256 if android_build_plan.cmdline_tools.sha256
+         else 'sha1:' ~ android_build_plan.cmdline_tools.sha1 }}
     mode: '0644'
 
 - name: Cross-check the archive with the SHA-1 of the repository XML

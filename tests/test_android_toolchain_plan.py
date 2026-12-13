@@ -154,14 +154,30 @@ with tempfile.TemporaryDirectory() as d:
     p = atp.plan_cmdline_tools(sdk, BASE, "3", NOW, DAY, get, lm_young)
     check("fresh host, young zip deferred", p["deferred"] and not p["upgrade"])
     p = atp.plan_cmdline_tools(sdk, BASE, "3", NOW, DAY, get, lm_old)
-    check("follows the studio build, not the newest XML revision", p["upgrade"] and p["revision"] == "22.0.0"
-          and p["sha1"] == "a" * 40)
+    check("newest stable XML revision, SHA-1 from the XML", p["upgrade"] and p["revision"] == "23.0.0"
+          and p["sha1"] == "a" * 40 and p["archive"] == "commandlinetools-linux-16111833_latest.zip")
+    check("  studio lists another build: no SHA-256", p["sha256"] is None)
+    page_new = STUDIO.replace("15859902", "16111833")
+    p = atp.plan_cmdline_tools(sdk, BASE, "3", NOW, DAY, lambda u: page_new.encode() if u == atp.STUDIO_PAGE else get(u), lm_old)
+    check("  studio lists the same build: SHA-256 added", p["sha256"] == "4e" * 32)
+    def page_gone(u):
+        if u == atp.STUDIO_PAGE:
+            raise atp.PlanError("GET failed")
+        return get(u)
+    p = atp.plan_cmdline_tools(sdk, BASE, "3", NOW, DAY, page_gone, lm_old)
+    check("  studio page unreachable: SHA-1 only, no failure", p["upgrade"] and p["sha256"] is None)
+    p = atp.plan_cmdline_tools(sdk, BASE, "3", NOW, DAY,
+                               lambda u: b"<p>commandlinetools-linux_latest.zip</p>" if u == atp.STUDIO_PAGE else get(u), lm_old)
+    check("  new studio page without hashes: SHA-1 only", p["upgrade"] and p["sha256"] is None)
+    noxml = REPO.replace("a" * 40, "")
+    check("missing SHA-1 in the XML raises", raises(lambda: atp.plan_cmdline_tools(
+        sdk, BASE, "3", NOW, DAY, lambda u: noxml.encode() if u.endswith("repository2-3.xml") else get(u), lm_old)))
     latest = sdk / "cmdline-tools" / "latest"
     (latest / "bin").mkdir(parents=True)
     (latest / "bin" / "sdkmanager").write_text("")
-    (latest / "source.properties").write_text("Pkg.Revision=22.0\nPkg.Path=cmdline-tools;22.0\n")
+    (latest / "source.properties").write_text("Pkg.Revision=23.0\nPkg.Path=cmdline-tools;23.0\n")
     p = atp.plan_cmdline_tools(sdk, BASE, "3", NOW, DAY, get, lm_young)
-    check("installed studio build -> no update", not p["upgrade"] and not p["deferred"] and p["installed"] == "22.0.0")
+    check("installed newest build -> no update", not p["upgrade"] and not p["deferred"] and p["installed"] == "23.0.0")
 
 print(f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
