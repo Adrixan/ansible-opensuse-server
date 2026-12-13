@@ -1,11 +1,13 @@
 # {{ ansible_managed }}
 # Unattended nightly run (topgrade_nightly). Interactive runs use ~/.config/topgrade.toml.
+# Keys valid in topgrade 17.16 and 18 (18 removed no_retry and no_self_update); an unknown key makes topgrade
+# fall back to its defaults and run every step, so topgrade-nightly and the role refuse such a config.
 [misc]
 allow_root = true
 assume_yes = true
-no_retry = true
+ask_retry = false
 cleanup = true
 notify_end = "never"
-no_self_update = true
+disable = ["self_update"]
 set_title = false
 only = [{% for s in topgrade_nightly_steps %}"{{ s }}"{{ ", " if not loop.last else "" }}{% endfor %}]

@@ -234,9 +234,19 @@ fi
 
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
+# TOPGRADE_SKIP_BRKC_NOTIFY: after a major update topgrade asks "Continue?" once, which fails without a terminal;
+# config changes a new major needs land through this role (topgrade 18, 2026-12-13).
+export TOPGRADE_SKIP_BRKC_NOTIFY=true
 run_topgrade() { TERM=dumb "$TOPGRADE_BIN" --config "$TOML" </dev/null 2>&1 | tee "$out"; return "${PIPESTATUS[0]}"; }  # the package, never a stray copy in /usr/local
-run_topgrade
-rc=$?
+# A config topgrade cannot parse is reported as an ERROR and replaced by the defaults, which run every step
+# (yadm pull among them): check it with a dry run first and skip the update when it is rejected.
+if conf_err=$(LC_ALL=C TERM=dumb "$TOPGRADE_BIN" --config "$TOML" --dry-run </dev/null 2>&1 | grep -iE 'deserialize|unknown field|parse error' | head -n 2) && [[ -n $conf_err ]]; then
+  note "topgrade: config $TOML rejected, update skipped ($(tr '\n' ' ' <<<"$conf_err" | cut -c1-200))"
+  rc=1
+else
+  run_topgrade
+  rc=$?
+fi
 retry_topgrade=no
 if ((rc != 0)) && is_network_failure "$(grep -iE 'error|fail' "$out" | tail -n 40)"; then
   note "topgrade: network failure (exit $rc), retried later"

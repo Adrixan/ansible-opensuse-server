@@ -34,6 +34,11 @@ setup() {  # setup <topgrade network failures>
   : > "$T/etc/topgrade/nightly.toml"
   cat > "$T/bin/topgrade" <<EOF
 #!/usr/bin/env bash
+if [[ " \$* " == *" --dry-run "* ]]; then  # the config check before the run
+  echo "\$TOPGRADE_SKIP_BRKC_NOTIFY" > "$T/calls/skip-notice"
+  if [[ -f "$T/bad-config" ]]; then printf 'ERROR Failed to deserialize nightly.toml: TOML parse error at line 6\\nunknown field \`no_retry\`\\n'; fi
+  printf 'Dry running: /usr/bin/zypper dist-upgrade\\n'; exit 0
+fi
 c="$T/calls/topgrade"; n=\$(( \$(cat "\$c" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "\$c"
 if ((n <= ${2:-0})); then echo "Download (curl) error for 'https://download.opensuse.org/x.rpm': Timeout was reached"; echo "System update: FAILED"; exit 1; fi
 printf '―― Summary ――\nSystem update: OK\n'
@@ -74,6 +79,12 @@ setup topgrade 1; mkhook 10-ok 0; run
 check "topgrade network failure recovers: run succeeds" test "$RC" -eq 0
 check "  topgrade ran twice" test "$(calls topgrade)" -eq 2
 check "  warning line" has 'topgrade: recovered on attempt 2'
+
+setup badconfig; touch "$T/bad-config"; mkhook 10-ok 0; run
+check "config topgrade rejects: run fails" test "$RC" -eq 1
+check "  topgrade not run" test "$(calls topgrade)" -eq 0
+check "  rejected line" has 'topgrade: config .*nightly.toml rejected, update skipped \(ERROR Failed to deserialize'
+check "  breaking-change notice skipped" test "$(cat "$T/calls/skip-notice")" = true
 
 setup topgradedown 5; run
 check "topgrade keeps failing on the network: run fails" test "$RC" -eq 1
