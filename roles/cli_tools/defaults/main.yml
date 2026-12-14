@@ -10,16 +10,24 @@ cli_packages:
   - ShellCheck
   - mdbtools
   - oath-toolkit
-  # PHP CLI with the extensions the PHP projects and their test suites use (edu-publisher, WordPress tools)
+  # PHP CLI with the extensions the PHP projects and their test suites use (edu-publisher, WordPress tools,
+  # Lanternfish book server: gd, intl, fileinfo, bcmath, pcntl, sodium mirror its Netcup production PHP, 2026-12-14);
+  # every extension pulls the php8 base package
+  - php8-bcmath
   - php8-cli
   - php8-ctype
   - php8-curl
   - php8-dom
+  - php8-fileinfo
+  - php8-gd
   - php8-iconv
+  - php8-intl
   - php8-mbstring
   - php8-openssl
+  - php8-pcntl
   - php8-pdo
   - php8-phar
+  - php8-sodium
   - php8-sqlite
   - php8-tokenizer
   - php8-xmlreader
