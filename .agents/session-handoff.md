@@ -1,5 +1,11 @@
 # Session Handoff State
 
+## 2026-12-14: Lanternfish PHP extensions into cli_tools (rc code brief from the book-server session; Peter: "instruct other sessions to wrap up ... ansible. They shall both stop when done")
+- Merge 90a5ad9 (feature 188d313): `cli_tools` `cli_packages` gains php8-bcmath, -fileinfo, -gd, -intl, -pcntl, -sodium (Lanternfish tests, deploy, golden replay; mirror Netcup). The php8 base package is not listed: every extension requires `php = <version>`. Same list on every host that runs the role.
+- Verified on schulpc: syntax-check; `--check -e enable_cli_tools=true`: package task ok (no change). No live run (brief: no other machine changes). Laptops get the set at their next cli_tools run (xps13 already has the six via ws-sync).
+- Side note, pre-existing: "Uninstall retired pip CLI tools" (tmuxp, not installed) reports changed in check mode; artefact of the pip module, harmless.
+- Lanternfish repo 86e11bc: dated line under the PHP extensions decision, Housekeeping bullet removed from its handoff.
+
 ## 2026-12-13 16:15 to 17:15: media-delete, "delete after watching" (htpc-setup peer brief carrying Peter's words; htpc excluded by Peter the same day)
 - Merge e0ee1d1 (media_ingest): `media-delete` plus timer (xx:07/xx:37) on m11x, note `~/Obsidian/Adrixan/Media/Media-Liste.md` (26 items), keep/delete boxes per item, 72 h grace, cap of 10 items or 20 GB with a confirm box, dated trash per store (OneDrive `.media-trash`, FRITZ `MEDIABACKUP/.media-trash`, because a rename across the virtual FRITZ FTP root fails with "550 Cross-device link"), purge after 14 days (OneDrive hard delete), verification, retries, tombstones, log. No htpc leg; the role removes the unused htpc client key. Tests 13/13, ruff clean. m11x: check, live, live 0.
 - Real test: throwaway `movies/ZZ Loeschtest (2026)` uploaded via the inbox, ticked, gone from both libraries, present in both trashes (it purges on 2026-12-28), tombstoned, logged. Test override in /run and the stray FTP-root `.media-trash` removed.
