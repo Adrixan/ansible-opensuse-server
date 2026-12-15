@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Egress and host firewall of the OpenBot bridge; docker-compose@openbot requires it.
+[Unit]
+Description=OpenBot bridge firewall ({{ openbot_bridge }})
+After=docker.service firewalld.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/openbot-egress
+
+[Install]
+WantedBy=docker.service multi-user.target

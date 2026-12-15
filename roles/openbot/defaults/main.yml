@@ -1,0 +1,101 @@
+---
+# OpenBot (github.com/openbot-hub/openbot, PolyForm Noncommercial 1.0.0: noncommercial use only without a
+# separate licence) as the official Docker image, run as a self-hosted server of Peter's OpenBot account.
+# The container publishes no port: devices reach it through the account service (openbot.run/app, the desktop
+# and phone apps) over its encrypted host connection. Agents inside run with full access and no per-action
+# approval, so the host limits them: own bridge network, egress firewall (internet only; of the host only the
+# MCP gate), memory and CPU limits, and only the folders below, with credential files masked.
+#
+# Release: an exact version and its index digest, chosen after the release notes, the seccomp profile at the
+# tag and the provenance were checked (24 h cooldown). `openbot-update` (installed below) does those checks and
+# the /data backup for the next release; it never moves to an older tag (a newer OpenBot migrates the database).
+openbot_version: "0.89.0"
+openbot_image: ghcr.io/openbot-hub/openbot
+openbot_image_digest: sha256:96967f8939f13d7ccfbb383df76dc5b10eb6dddbbadd64675e00961b6c5026b1
+# sha256 of files/seccomp.json (docker/seccomp.json at the release tag: Docker's default profile plus one rule
+# that lets clone and unshare make the user namespaces of the Electron sandbox)
+openbot_seccomp_sha256: 665289e6a1c41045f55166d0b01993c929f71df78e3a3b264f3252bb8e0b3d9e
+openbot_cooldown_hours: 24
+# topgrade-nightly post hook runs openbot-update on this ISO weekday only (each release image is about 3 GB
+# and the update stops the container for the /data backup); false: no hook, update by hand
+openbot_post_hook: true
+openbot_update_weekday: 7
+
+openbot_compose_dir: /etc/docker-compose/openbot
+# /data of the image: account session, keyring, provider sign-ins, conversations. Root file system (space);
+# owned by UID/GID 1000, the image user, which is also the login account, so mounted files keep their owner.
+openbot_data_dir: /var/lib/openbot/data
+openbot_backup_dir: /var/backups/openbot
+# Empty read-only file and folder that hide the masked paths
+openbot_mask_dir: /var/lib/openbot/mask
+openbot_backup_keep: 3
+openbot_uid: 1000
+openbot_gid: 1000
+openbot_user_home: /home/{{ openbot_host_user }}
+openbot_host_user: Adrixan
+
+# Limits (schulpc: 7.5 GiB RAM shared with the rc roles). OpenBot sizes its turn queue from the limit
+# (2 turns up to 5 GiB); swap stays off for the container (upstream: a swapping container drops clients).
+openbot_mem_limit: 3g
+openbot_cpus: "2.0"
+openbot_pids_limit: 4096
+
+# Network: own bridge, no inter-container traffic, gateway = MCP gate address
+openbot_network: openbot
+openbot_bridge: br-openbot
+openbot_subnet: 172.31.250.0/24
+openbot_gateway: 172.31.250.1
+
+# MCP gate: forwards only these mcp-shared servers to the container (http://<gateway>:8790/servers/<name>/mcp).
+# Left out on purpose: ptsd (minors' data, confirm tokens need a human), file-accountant (books and bank data),
+# garmin (health data, course uploads), oci (cloud account), nextcloud (account credentials), zotero (Ph.D.).
+openbot_mcp_upstream_port: 8790
+openbot_mcp_gate_port: 8790
+openbot_mcp_allow:
+  - accessibility
+  - arxiv
+  - docs
+  - duckduckgo
+  - eur-lex
+  - fetch
+  - lighthouse
+  - memory
+  - openalex
+  - package-versions
+  - pho-research
+  - ris-austria
+  - wikipedia
+
+# Host folders, mounted read-write at the same absolute path, so the paths in AGENTS.md files and the knowledge
+# map stay valid inside. Not mounted by default (credential or third-party data, see the report): ~/.ssh,
+# ~/.gnupg, ~/.config/ai, ~/.local/share/play-upload-keys, cloud CLI configs, ~/.local/share/ptsd-mcp,
+# ~/Obsidian/Ph.D., ~/Zotero, other people's vaults, ~/Documents.
+openbot_mounts:
+  - "{{ openbot_user_home }}/code"
+  - "{{ openbot_user_home }}/Obsidian/Adrixan"
+  - "{{ openbot_user_home }}/sync"
+# Paths inside the mounts that are hidden behind an empty read-only file or folder (credential stores, books,
+# private calendar addresses). The real list names private files: set it in the gitignored hosts file.
+# Missing paths are skipped.
+openbot_masked_paths: []
+# Every .env file under ~/code (depth 3, examples excepted) is masked too; found at each role run.
+openbot_mask_code_env_files: true
+
+# Read-only extras: global skills for every provider (~/.agents/skills in the container), the target of the
+# claude-synced skill link, and the global agent instructions as each provider's user-level instruction file.
+openbot_skills_dir: "{{ openbot_user_home }}/.local/share/skills"
+openbot_skills_link_targets:
+  - "{{ openbot_user_home }}/.claude/skills/synced"
+openbot_global_instructions: "{{ openbot_user_home }}/.config/ai/AGENTS.md"
+openbot_global_extra_files:
+  - "{{ openbot_user_home }}/.config/ai/BRANDING.md"
+openbot_instruction_targets:
+  - .claude/CLAUDE.md
+  - .config/opencode/AGENTS.md
+  - .gemini/GEMINI.md
+  - .copilot/copilot-instructions.md
+
+# Provider credentials passed as environment (agents can read them). From the controller environment
+# (~/.config/ai/env.local); never in git. Empty: the existing value on the host stays.
+openbot_copilot_token: "{{ lookup('env', 'COPILOT_GITHUB_TOKEN') }}"
+openbot_timezone: Europe/Vienna

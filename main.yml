@@ -304,3 +304,9 @@
         name: media_ingest
       when: enable_media_ingest | default(false) | bool
       tags: [media_ingest]
+
+    - name: Include openbot role
+      ansible.builtin.include_role:
+        name: openbot
+      when: enable_openbot | default(false) | bool
+      tags: [openbot]
