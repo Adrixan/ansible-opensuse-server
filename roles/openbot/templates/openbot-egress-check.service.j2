@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+# Re-applies the OpenBot bridge firewall when a firewalld or Docker reload removed a jump.
+[Unit]
+Description=Check the OpenBot bridge firewall
+After=docker.service firewalld.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '/usr/local/libexec/openbot-egress --check || { echo "openbot-egress: jump missing, re-applied"; /usr/local/libexec/openbot-egress; }'

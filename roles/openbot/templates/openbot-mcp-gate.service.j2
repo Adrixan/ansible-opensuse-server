@@ -1,0 +1,31 @@
+# {{ ansible_managed }}
+# Forwards only the allowed mcp-shared servers to the OpenBot container ({{ openbot_gateway }}:{{ openbot_mcp_gate_port }}).
+[Unit]
+Description=OpenBot MCP gate ({{ openbot_mcp_allow | length }} shared MCP servers)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/openbot-mcp-gate --listen {{ openbot_gateway }}:{{ openbot_mcp_gate_port }} --upstream 127.0.0.1:{{ openbot_mcp_upstream_port }} --allow {{ openbot_mcp_allow | join(',') }}
+Restart=always
+RestartSec=5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 {{ openbot_subnet }}
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

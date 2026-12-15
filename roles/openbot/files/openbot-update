@@ -1,0 +1,120 @@
+#!/bin/bash
+# Managed by Ansible (role openbot), changes are overwritten.
+# Update the OpenBot container to the newest release past the cooldown, with the checks of upstream
+# docs/docker.md "Update automation": newer than the running version, deployment files at the tag unchanged
+# (seccomp.json, compose.yaml; HELD for review when they changed), exact tag pulled and its version label
+# checked, provenance (a Sigstore entry for the index digest signed by the release workflow at that tag),
+# a complete /data backup with the container stopped, then the switch and a health check. A failed start
+# restores the backup together with the previous image: never an older image on migrated data.
+# Last line: UP_TO_DATE, CHANGED, HELD, ROLLED_BACK or FAILED (the nightly report reads it).
+# Usage: openbot-update [--check]   (--check: report what would happen, change nothing)
+set -euo pipefail
+umask 077
+
+DIR=${OPENBOT_COMPOSE_DIR:-/etc/docker-compose/openbot}
+DATA=${OPENBOT_DATA_DIR:-/var/lib/openbot/data}
+BACKUPS=${OPENBOT_BACKUP_DIR:-/var/backups/openbot}
+KEEP=${OPENBOT_BACKUP_KEEP:-3}
+COOLDOWN=${OPENBOT_COOLDOWN_HOURS:-24}
+IMAGE=${OPENBOT_IMAGE:-ghcr.io/openbot-hub/openbot}
+REPO=openbot-hub/openbot
+UNIT=docker-compose@openbot.service
+HELPER=/usr/local/libexec/release-past-cooldown
+CHECK=false
+[[ ${1:-} == --check ]] && CHECK=true
+
+fail() { echo "FAILED: openbot $*"; exit 1; }
+[[ $(id -u) -eq 0 ]] || fail "run as root"
+[[ -r $DIR/.env ]] || fail "$DIR/.env missing (run the Ansible role first)"
+
+have=$(sed -n 's/^OPENBOT_VERSION=//p' "$DIR/.env")
+old_image=$(sed -n 's/^OPENBOT_IMAGE=//p' "$DIR/.env")
+tag=$(python3 -I "$HELPER" github "$REPO" "$COOLDOWN") || fail "no release past the ${COOLDOWN} h cooldown (GitHub unreachable?)"
+target=${tag#v}
+[[ $target =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unexpected tag $tag"
+if [[ $(printf '%s\n%s\n' "$target" "$have" | sort -V | tail -n 1) == "$have" ]]; then
+  echo "UP_TO_DATE: openbot $have"; exit 0
+fi
+
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+raw="https://raw.githubusercontent.com/$REPO/$tag/docker"
+curl -fsSL --max-time 60 "$raw/seccomp.json" -o "$work/seccomp.json" || fail "cannot fetch seccomp.json at $tag"
+curl -fsSL --max-time 60 "$raw/compose.yaml" -o "$work/compose.yaml" || fail "cannot fetch compose.yaml at $tag"
+if ! cmp -s "$work/seccomp.json" "$DIR/seccomp.json"; then
+  echo "HELD: openbot $have -> $target: docker/seccomp.json changed at $tag; review it, update files/seccomp.json and openbot_seccomp_sha256 in the role"; exit 0
+fi
+# Compare the upstream compose file without the image line (the tag moves) against the copy of the running release
+strip() { sed -E 's#(image: ).*#\1IMAGE#' "$1"; }
+if [[ -r $DIR/upstream-compose.yaml ]] && ! diff -q <(strip "$work/compose.yaml") <(strip "$DIR/upstream-compose.yaml") >/dev/null; then
+  echo "HELD: openbot $have -> $target: docker/compose.yaml changed at $tag; review the change against $DIR/compose.yaml"; exit 0
+fi
+
+$CHECK && { echo "CHANGED: openbot $have -> $target (check only, nothing done)"; exit 0; }
+
+docker pull -q "$IMAGE:$target" >/dev/null || fail "pull of $IMAGE:$target failed (image not published yet?)"
+digest=$(docker buildx imagetools inspect "$IMAGE:$target" --format '{{json .Manifest}}' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "no index digest for $IMAGE:$target"
+label=$(docker image inspect "$IMAGE:$target" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
+[[ $label == "$target" ]] || fail "image label says '$label', expected $target"
+
+# Provenance: the transparency log must hold an attestation of this digest by the release workflow at the tag
+# (the gh attestation API answered 404 after the repository moved from nightly-labs, so Rekor is read directly)
+DIGEST=$digest TAG=$tag python3 -I - <<'PY' || fail "no provenance for $digest from the release workflow at $tag"
+import base64, json, os, re, subprocess, sys, urllib.request
+digest, tag = os.environ["DIGEST"], os.environ["TAG"]
+def get(url, data=None):
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "User-Agent": "openbot-update"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+uuids = get("https://rekor.sigstore.dev/api/v1/index/retrieve", json.dumps({"hash": digest}).encode())
+want = re.compile(r"URI:https://github\.com/(openbot-hub|nightly-labs)/openbot/\.github/workflows/release\.yml@refs/tags/" + re.escape(tag) + r"\b")
+for uuid in uuids[:20]:
+    entry = next(iter(get(f"https://rekor.sigstore.dev/api/v1/log/entries/{uuid}").values()))
+    body = json.loads(base64.b64decode(entry["body"]))
+    certs = re.findall(r'"(?:publicKey|verifier)":\s*"([A-Za-z0-9+/=]+)"', json.dumps(body))
+    for c in certs:
+        out = subprocess.run(["openssl", "x509", "-noout", "-ext", "subjectAltName"], input=base64.b64decode(c),
+                             capture_output=True).stdout.decode()
+        if want.search(out):
+            sys.exit(0)
+sys.exit(1)
+PY
+
+# Backup with the container stopped (the keyring, its password and the databases are one unit)
+mkdir -p "$BACKUPS"
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+systemctl stop "$UNIT"
+backup="$BACKUPS/openbot-data-$have-$stamp.tar.zst"
+if ! tar --zstd -C "$(dirname "$DATA")" -cpf "$backup.partial" "$(basename "$DATA")"; then
+  rm -f "$backup.partial"; systemctl start "$UNIT"; fail "backup of $DATA failed; still on $have"
+fi
+mv "$backup.partial" "$backup"
+find "$BACKUPS" -maxdepth 1 -name 'openbot-data-*.tar.zst' -printf '%T@ %p\n' | sort -rn | tail -n +"$((KEEP + 1))" | cut -d' ' -f2- | xargs -r rm -f --
+
+cp "$DIR/.env" "$work/env.previous"
+printf 'OPENBOT_VERSION=%s\nOPENBOT_IMAGE=%s:%s@%s\n' "$target" "$IMAGE" "$target" "$digest" >"$DIR/.env"
+systemctl start "$UNIT"
+
+healthy() {
+  for _ in $(seq 1 60); do
+    sleep 5
+    grep -q "$target" <<<"$(docker exec openbot openbot version 2>/dev/null)" && docker exec openbot openbot status >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+if healthy; then
+  cp "$work/compose.yaml" "$DIR/upstream-compose.yaml"
+  docker image prune -f --filter "label=org.opencontainers.image.source=https://github.com/$REPO" >/dev/null 2>&1 || true
+  echo "CHANGED: openbot $have -> $target"
+  exit 0
+fi
+
+# Failed start: back to the backup and the previous image, never the old image on migrated data
+systemctl stop "$UNIT"
+mv "$DATA" "$DATA.failed-$target-$stamp"
+mkdir -p "$(dirname "$DATA")"
+tar --zstd -C "$(dirname "$DATA")" -xpf "$backup"
+cp "$work/env.previous" "$DIR/.env"
+systemctl start "$UNIT"
+echo "ROLLED_BACK: openbot $target did not become healthy; restored $have and its data (failed data kept in $DATA.failed-$target-$stamp; image was $old_image)"
+exit 1

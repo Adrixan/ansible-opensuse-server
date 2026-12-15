@@ -1,0 +1,17 @@
+{
+  "_comment": "Image scan findings of the OpenBot release image without a fixed package. Acceptance is Peter's decision; status stays pending until he answers.",
+  "image": "ghcr.io/openbot-hub/openbot:0.89.0@sha256:96967f8939f13d7ccfbb383df76dc5b10eb6dddbbadd64675e00961b6c5026b1",
+  "scanned": "2026-12-15",
+  "scanner": "osv-scanner scan image",
+  "summary": {
+    "critical": 6,
+    "high": 87,
+    "ecosystems": ["Ubuntu 24.04 base packages only (no npm, PyPI or Go findings at high or critical)"],
+    "without_fix": 91,
+    "with_fix": 2
+  },
+  "packages": ["xorg-server (Xvfb of the virtual displays)", "imlib2", "git", "bubblewrap", "openjpeg2", "ghostscript", "acl", "systemd"],
+  "exposure": "Nothing in the container listens on a published port; Xvfb uses abstract sockets inside the container network namespace. Reachable only by the agents themselves, which already run commands with full access in the container.",
+  "fixed_upstream": "xorg-server UBUNTU-CVE-2022-49737: Ubuntu lists a fixed version; the release workflow installs Ubuntu security updates at build time, so the next OpenBot release picks it up.",
+  "status": "pending Peter's acceptance (asked 2026-12-15)"
+}
