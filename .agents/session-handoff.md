@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-15 16:15 to 16:30: media inbox check on m11x (htpc-setup peer brief, Peter: "I placed two movies into the media inbox on m11x today but they aren't synced yet"), then session stop by the Greeter
+- No fault: both films (Dune 2021, 2.79 GB; Dune Part Two 2024, 2.99 GB, plus 15 side files) reached the inbox between 11:00 and 11:15, the 11:15 run uploaded them (OneDrive done 11:41, FRITZ 12:04 and 12:29 with 9 resumed connections each, read back), deleted locally 12:34. Sizes match byte for byte on both stores. Expectation given to Peter: about 15 min per GB, about 40 to 45 min per 3 GB film, plus up to 15 min until the next run. No change made.
+- Session trajectory today: OpenBot native setup (decisions open for Peter: Claude provider, audit acceptance, licence before commercial/client bundles, `sudo openbot login`), ws-sync xps13 resolved to 0 differences (neon-core branches pushed on his go), this media check.
+- Next: nothing pending in this repo; follow up on OpenBot only when Peter signs in or answers.
+
 ## 2026-12-15 09:45 to 11:20: ws-sync on xps13 (Greeter brief, Peter: "Resolve ws-sync on xps13"), done
 - xps13 was asleep until 10:42 (background poll resumed). Before that: 10 generated ws-sync manifest conflict copies removed; `Media/Media-Liste.md` conflict from m11x resolved by Peter's choice (Babystar ticked "delete"), conflict copy removed.
 - `ws-sync status` found 18 differences. `yadm-reencrypt --changed` (rclone.conf, yadm 096e20a). `~/sync/ai/ws-sync/config.toml` (backup `state/config.toml.bak-20261215`): OpenBot desktop packages (hsetroot, lxterminal, openbox, pcmanfm, thai-fonts) and timers `ptsd-grading-health`, `play-retry-pending` are schulpc-specific. `ws-sync sync`: master fast-forwarded on xps13, nextcloud-mcp-server upgraded, the 7 workstation roles applied on both (schulpc changed=3, xps13 changed=4, no failures).
