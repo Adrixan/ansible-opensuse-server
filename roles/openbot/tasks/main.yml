@@ -1,169 +1,77 @@
 ---
-# OpenBot container (see defaults/main.yml). Remove everything: `docker exec openbot openbot logout`,
-# `systemctl disable --now docker-compose@openbot openbot-mcp-gate openbot-egress-check.timer openbot-egress`,
-# `docker rm -f openbot; docker network rm openbot`, delete /etc/docker-compose/openbot,
-# /etc/systemd/system/{openbot-*,docker-compose@openbot.service.d}, /usr/local/libexec/openbot-*,
-# /usr/local/sbin/openbot-update, /etc/topgrade/post.d/72-openbot, then /var/lib/openbot (the data:
-# account session, provider sign-ins, conversations) and /var/backups/openbot.
+# OpenBot, native self-hosted server (see defaults/main.yml). Remove everything: `sudo openbot logout`,
+# `sudo systemctl disable --now openbot`, delete /etc/systemd/system/openbot.service{,.d}, /opt/OpenBot,
+# /usr/local/bin/openbot, /usr/local/sbin/openbot-{update,install-release}, /etc/topgrade/post.d/72-openbot,
+# /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
+# is ~/.config/OpenBot, ~/.config/openbot-hosted, /srv/openbot-hosted and /srv/openbot-keyring (delete them
+# together or keep them together: the keyring holds the key of the data); backups in /var/backups/openbot.
 
-- name: Check that Docker is installed
-  ansible.builtin.command: docker version --format '{{ "{{" }}.Server.Version{{ "}}" }}'
-  changed_when: false
-  register: openbot_docker_version
-  check_mode: false
+- name: Install the packages of the OpenBot server
+  community.general.zypper:
+    name: "{{ openbot_packages }}"
+    state: present
 
-- name: Hash the bundled seccomp profile
-  ansible.builtin.stat:
-    path: "{{ role_path }}/files/seccomp.json"
-    checksum_algorithm: sha256
-  register: openbot_seccomp_stat
-  delegate_to: localhost
-
-- name: Refuse an unreviewed seccomp profile
-  ansible.builtin.assert:
-    that: openbot_seccomp_stat.stat.checksum == openbot_seccomp_sha256
-    fail_msg: files/seccomp.json differs from openbot_seccomp_sha256; review the upstream change first
-    quiet: true
-
-- name: Create the configuration, data, mask and backup folders
+- name: Create the cache and configuration folders
   ansible.builtin.file:
-    path: "{{ item.path }}"
+    path: "{{ item }}"
     state: directory
-    owner: "{{ item.owner | default('root') }}"
-    group: "{{ item.group | default('root') }}"
-    mode: "{{ item.mode }}"
-  loop:
-    - { path: "{{ openbot_compose_dir }}", mode: '0700' }
-    - { path: "{{ openbot_data_dir | dirname }}", mode: '0711' }
-    - { path: "{{ openbot_data_dir }}", owner: "{{ openbot_uid }}", group: "{{ openbot_gid }}", mode: '0700' }
-    - { path: "{{ openbot_mask_dir }}", mode: '0755' }
-    - { path: "{{ openbot_mask_dir }}/empty-dir", mode: '0555' }
-    - { path: "{{ openbot_backup_dir }}", mode: '0700' }
-  loop_control:
-    label: "{{ item.path }}"
-
-- name: Create the empty mask file
-  ansible.builtin.copy:
-    dest: "{{ openbot_mask_dir }}/empty-file"
-    content: ""
     owner: root
     group: root
-    mode: '0444'
-
-# Mount points inside /data, made as the image user so Docker does not create them as root
-- name: Create the folders of the nested mounts in /data
-  ansible.builtin.file:
-    path: "{{ openbot_data_dir }}/{{ item }}"
-    state: directory
-    owner: "{{ openbot_uid }}"
-    group: "{{ openbot_gid }}"
     mode: '0700'
-  loop: "{{ (['.agents/skills', '.local/share'] + openbot_instruction_targets | map('dirname') | list) | unique }}"
-
-- name: Create the files of the nested instruction mounts in /data
-  ansible.builtin.copy:
-    dest: "{{ openbot_data_dir }}/{{ item }}"
-    content: ""
-    force: false
-    owner: "{{ openbot_uid }}"
-    group: "{{ openbot_gid }}"
-    mode: '0600'
-  loop: "{{ openbot_instruction_targets }}"
-
-# ~ is /data in the container: ~/sync, ~/code and ~/Obsidian in the instructions point at the mounts
-- name: Link the home paths of the instructions to the mounted folders
-  ansible.builtin.file:
-    src: "{{ item.src }}"
-    dest: "{{ openbot_data_dir }}/{{ item.dest }}"
-    state: link
-    force: true
-    follow: false
-    owner: "{{ openbot_uid }}"
-    group: "{{ openbot_gid }}"
   loop:
-    - { src: "{{ openbot_user_home }}/code", dest: code }
-    - { src: "{{ openbot_user_home }}/sync", dest: sync }
-    - { src: "{{ openbot_user_home }}/Obsidian", dest: Obsidian }
-    - { src: /data/.agents/skills, dest: .local/share/skills }
+    - "{{ openbot_cache_dir }}"
+    - /etc/openbot
+    - "{{ openbot_backup_dir }}"
 
-- name: Find .env files under ~/code to mask
-  ansible.builtin.find:
-    paths: "{{ openbot_user_home }}/code"
-    patterns: ['.env', '.env.*']
-    excludes: ['*.example', '*.sample', '*.template', '*.dist']
-    hidden: true
-    file_type: file
-    recurse: true
-    depth: 3
-  register: openbot_code_env
-  when: openbot_mask_code_env_files | bool
-
-- name: Check the paths to mask
-  ansible.builtin.stat:
-    path: "{{ item }}"
-    follow: false
-  loop: "{{ openbot_masked_paths + (openbot_code_env.files | default([]) | map(attribute='path') | list) }}"
-  register: openbot_mask_stat
-
-- name: Check the targets of linked skills
-  ansible.builtin.stat:
-    path: "{{ item }}"
-  loop: "{{ openbot_skills_link_targets }}"
-  register: openbot_skill_targets_stat
-
-- name: Collect the present skill link targets
-  ansible.builtin.set_fact:
-    openbot_skills_link_targets_present: >-
-      {{ openbot_skill_targets_stat.results | selectattr('stat.exists') | map(attribute='item') | list }}
-
-- name: Install the reviewed seccomp profile and the upstream compose copy
-  ansible.builtin.copy:
-    src: "{{ item.src }}"
-    dest: "{{ openbot_compose_dir }}/{{ item.dest }}"
-    force: "{{ item.force }}"
+- name: Download the pinned AppImage
+  ansible.builtin.get_url:
+    url: "https://github.com/{{ openbot_repo }}/releases/download/v{{ openbot_version }}/OpenBot-{{ openbot_version }}-x86_64.AppImage"
+    dest: "{{ openbot_cache_dir }}/OpenBot-{{ openbot_version }}-x86_64.AppImage"
+    checksum: "sha256:{{ openbot_appimage_sha256 }}"
     owner: root
     group: root
     mode: '0600'
+    timeout: 600
+  # A first check run has no cache folder yet
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Install the install and update scripts
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0755'
   loop:
-    - { src: seccomp.json, dest: seccomp.json, force: true }
-    # Written once; openbot-update replaces it with the copy of each release it installs
-    - { src: upstream-compose.yaml, dest: upstream-compose.yaml, force: false }
-  notify: Restart openbot
+    - { src: openbot-install-release, dest: /usr/local/sbin/openbot-install-release }
+    - { src: openbot-update, dest: /usr/local/sbin/openbot-update }
+    - { src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown", dest: /usr/local/libexec/release-past-cooldown }
 
 - name: Read the installed release
-  ansible.builtin.slurp:
-    src: "{{ openbot_compose_dir }}/.env"
-  register: openbot_env_file
-  failed_when: false
+  ansible.builtin.shell: sed -n 's/^X-AppImage-Version=//p' /opt/OpenBot/app/*.desktop 2>/dev/null | head -n 1
+  register: openbot_installed
+  changed_when: false
+  check_mode: false
 
-- name: Compare the installed release with the role's
-  ansible.builtin.set_fact:
-    openbot_installed_version: >-
-      {{ (openbot_env_file.content | default('') | b64decode | regex_search('OPENBOT_VERSION=(\S+)', '\1') or ['0.0.0']) | first }}
-
-# Never back: a newer OpenBot migrated the database, an older one cannot open it
-- name: Write the release (first install, or the role names a newer release)
-  ansible.builtin.copy:
-    dest: "{{ openbot_compose_dir }}/.env"
-    content: |
-      OPENBOT_VERSION={{ openbot_version }}
-      OPENBOT_IMAGE={{ openbot_image }}:{{ openbot_version }}@{{ openbot_image_digest }}
-    owner: root
-    group: root
-    mode: '0600'
-  when: openbot_installed_version is version(openbot_version, '<')
-  notify: Restart openbot
-
-- name: Check for a stored provider environment
-  ansible.builtin.stat:
-    path: "{{ openbot_compose_dir }}/openbot.env"
-  register: openbot_env_stat
+# Never back: openbot-install-release refuses an older release than the installed one
+- name: Install the release (first install, or the role names a newer release)
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/openbot-install-release
+      - "{{ openbot_cache_dir }}/OpenBot-{{ openbot_version }}-x86_64.AppImage"
+      - "{{ openbot_appimage_sha256 }}"
+      - "{{ openbot_service_user }}"
+  register: openbot_install
+  changed_when: openbot_install.stdout_lines | last is match('INSTALLED')
+  when:
+    - not ansible_check_mode
+    - openbot_installed.stdout == '' or openbot_installed.stdout is version(openbot_version, '<')
 
 - name: Write the provider environment (Copilot token)
   ansible.builtin.copy:
-    dest: "{{ openbot_compose_dir }}/openbot.env"
+    dest: /etc/openbot/provider.env
     content: |
-      # Managed by Ansible (role openbot). Agents in the container can read these values.
+      # Managed by Ansible (role openbot). Agents can read these values.
       COPILOT_GITHUB_TOKEN={{ openbot_copilot_token }}
     owner: root
     group: root
@@ -172,120 +80,40 @@
   when: openbot_copilot_token | length > 0
   notify: Restart openbot
 
-- name: Create an empty provider environment when no token is known
-  ansible.builtin.copy:
-    dest: "{{ openbot_compose_dir }}/openbot.env"
-    content: "# Managed by Ansible (role openbot): no provider token in the controller environment yet\n"
-    owner: root
-    group: root
-    mode: '0600'
-  when: openbot_copilot_token | length == 0 and not openbot_env_stat.stat.exists
-
 - name: Note a missing Copilot token
   ansible.builtin.debug:
     msg: COPILOT_GITHUB_TOKEN is not in the controller environment (source ~/.config/ai/env.local); the stored value stays.
   when: openbot_copilot_token | length == 0
 
-- name: Write the compose file
-  ansible.builtin.template:
-    src: compose.yaml.j2
-    dest: "{{ openbot_compose_dir }}/compose.yaml"
-    owner: root
-    group: root
-    mode: '0600'
-  notify: Restart openbot
-
-# Plain docker commands: community.docker needs python requests, which the controller Python lacks
-- name: Read the OpenBot bridge network
-  ansible.builtin.command: >-
-    docker network inspect {{ openbot_network }} --format
-    '{{ "{{" }}index .Options "com.docker.network.bridge.name"{{ "}}" }} {{ "{{" }}index .Options "com.docker.network.bridge.enable_icc"{{ "}}" }} {{ "{{" }}range .IPAM.Config{{ "}}" }}{{ "{{" }}.Subnet{{ "}}" }} {{ "{{" }}.Gateway{{ "}}" }}{{ "{{" }}end{{ "}}" }}'
-  register: openbot_net
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Refuse a network with other settings (remove it by hand after the container is down)
-  ansible.builtin.assert:
-    that: openbot_net.stdout == openbot_bridge + ' false ' + openbot_subnet + ' ' + openbot_gateway
-    fail_msg: "network {{ openbot_network }} exists as '{{ openbot_net.stdout }}'"
-    quiet: true
-  when: openbot_net.rc == 0
-
-- name: Create the OpenBot bridge network (no inter-container traffic, no IPv6)
-  ansible.builtin.command: >-
-    docker network create --driver bridge
-    --opt com.docker.network.bridge.name={{ openbot_bridge }}
-    --opt com.docker.network.bridge.enable_icc=false
-    --subnet {{ openbot_subnet }} --gateway {{ openbot_gateway }} {{ openbot_network }}
-  when: openbot_net.rc != 0
-  changed_when: true
-
-- name: Install the firewall script, the MCP gate and openbot-update
-  ansible.builtin.copy:
-    src: "{{ item.src }}"
-    dest: "{{ item.dest }}"
-    owner: root
-    group: root
-    mode: '0755'
-  loop:
-    - { src: openbot-mcp-gate.py, dest: /usr/local/libexec/openbot-mcp-gate }
-    - { src: openbot-update, dest: /usr/local/sbin/openbot-update }
-    - { src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown", dest: /usr/local/libexec/release-past-cooldown }
-  notify: Restart openbot-mcp-gate
-
-- name: Install the egress firewall script
-  ansible.builtin.template:
-    src: openbot-egress.j2
-    dest: /usr/local/libexec/openbot-egress
-    owner: root
-    group: root
-    mode: '0755'
-  notify: Apply openbot-egress
-
-- name: Install the units
-  ansible.builtin.template:
-    src: "{{ item }}.j2"
-    dest: "/etc/systemd/system/{{ item }}"
-    owner: root
-    group: root
-    mode: '0644'
-  loop:
-    - openbot-egress.service
-    - openbot-egress-check.service
-    - openbot-egress-check.timer
-    - openbot-mcp-gate.service
-  notify: [Apply openbot-egress, Restart openbot-mcp-gate]
-
-- name: Create the drop-in folder of the compose unit
+- name: Create the drop-in folder of openbot.service
   ansible.builtin.file:
-    path: /etc/systemd/system/docker-compose@openbot.service.d
+    path: /etc/systemd/system/openbot.service.d
     state: directory
     owner: root
     group: root
     mode: '0755'
 
-- name: Bind the container to the firewall
+- name: Add the openSUSE drop-in to openbot.service
   ansible.builtin.copy:
-    dest: /etc/systemd/system/docker-compose@openbot.service.d/openbot.conf
+    dest: /etc/systemd/system/openbot.service.d/ansible.conf
     owner: root
     group: root
     mode: '0644'
     content: |
-      # Managed by Ansible (role openbot)
-      # No container without the egress firewall; pull only the pinned image, nothing to build
-      [Unit]
-      Requires=openbot-egress.service
-      After=openbot-egress.service openbot-mcp-gate.service
-      Wants=openbot-mcp-gate.service
-
+      # Managed by Ansible (role openbot), changes are overwritten
       [Service]
+      # Upstream's first ExecStartPre runs its apt updater (Ubuntu only); openbot-update replaces it
       ExecStartPre=
-      ExecStartPre=/usr/local/libexec/openbot-egress --check
-      ExecStartPre=/usr/bin/docker compose pull --quiet
-      ExecReload=
-      RestartSec=10
-      TimeoutStopSec=90
+      ExecStartPre=-+/opt/OpenBot/hosted/openbot-hosted-keyring start
+      MemoryMax={{ openbot_memory_max }}
+      CPUQuota={{ openbot_cpu_quota }}
+      Environment=TZ={{ openbot_timezone }}
+      EnvironmentFile=-/etc/openbot/provider.env
+      # Global skills where OpenBot reads them for every provider (this service only)
+      BindReadOnlyPaths=-{{ openbot_skills_source }}:{{ openbot_skills_target }}
+      {% for path in openbot_inaccessible_paths %}
+      InaccessiblePaths=-{{ path }}
+      {% endfor %}
   notify: Restart openbot
 
 - name: Install the weekly update hook
@@ -299,9 +127,9 @@
       # Managed by Ansible (role openbot), changes are overwritten
       # topgrade-nightly post hook (role openbot): openbot-update on ISO weekday {{ openbot_update_weekday }} only.
       [ "$(date +%u)" = "{{ openbot_update_weekday }}" ] || { echo "SKIP: openbot (update day is {{ openbot_update_weekday }})"; exit 0; }
-      export OPENBOT_COMPOSE_DIR={{ openbot_compose_dir }} OPENBOT_DATA_DIR={{ openbot_data_dir }}
-      export OPENBOT_BACKUP_DIR={{ openbot_backup_dir }} OPENBOT_BACKUP_KEEP={{ openbot_backup_keep }}
-      export OPENBOT_COOLDOWN_HOURS={{ openbot_cooldown_hours }} OPENBOT_IMAGE={{ openbot_image }}
+      export OPENBOT_CACHE_DIR={{ openbot_cache_dir }} OPENBOT_BACKUP_DIR={{ openbot_backup_dir }}
+      export OPENBOT_BACKUP_KEEP={{ openbot_backup_keep }} OPENBOT_COOLDOWN_HOURS={{ openbot_cooldown_hours }}
+      export OPENBOT_REPO={{ openbot_repo }}
       exec /usr/local/sbin/openbot-update
   when: openbot_post_hook | bool
 
@@ -311,20 +139,10 @@
     state: absent
   when: not openbot_post_hook | bool
 
-- name: Pull the pinned image
-  ansible.builtin.command: docker pull -q {{ openbot_image }}:{{ openbot_version }}@{{ openbot_image_digest }}
-  when: openbot_installed_version is version(openbot_version, '<')
-  changed_when: true
-
-- name: Enable and start the firewall, its check timer, the MCP gate and the container
+- name: Enable and start OpenBot
   ansible.builtin.systemd_service:
-    name: "{{ item }}"
+    name: openbot.service
     enabled: true
     state: started
     daemon_reload: true
-  loop:
-    - openbot-egress.service
-    - openbot-egress-check.timer
-    - openbot-mcp-gate.service
-    - docker-compose@openbot.service
   when: not ansible_check_mode

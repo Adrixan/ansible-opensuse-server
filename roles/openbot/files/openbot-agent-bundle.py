@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Build OpenBot agent import archives (Server settings > Import) from the Claude Code rc roles.
 
-One agent per rc role (~/.config/claude-rc/<role>.conf) whose folder is mounted in the OpenBot container.
+One agent per rc role (~/.config/claude-rc/<role>.conf) whose folder exists and lies under --mounts (default: home).
 Claude Code conversations cannot be imported: each agent gets short instructions that send it to the
 project's own AGENTS.md and .agents/ handoff files, plus a few memories (folder, last handoff entry).
 
@@ -11,7 +11,7 @@ work, because OpenBot's licence (PolyForm Noncommercial 1.0.0) does not cover co
    "commercial_patterns": {"-android$": "reason"}}
 Output: openbot-agents-<class>.zip per class (noncommercial, commercial, client) and agents.md (overview).
 
-Usage: openbot-agent-bundle.py --rc-dir ~/.config/claude-rc --classes agents.json --mounts M1,M2 --out DIR
+Usage: openbot-agent-bundle.py --rc-dir ~/.config/claude-rc --classes agents.json [--mounts M1,M2] --out DIR
 """
 
 from __future__ import annotations
@@ -95,14 +95,13 @@ def describe(agent: Agent) -> str:
             "/home/Adrixan/sync/ai/WORKSTATION.md). Project skills: <folder>/.claude/skills; global skills are installed."
         ),
         (
-            "You run in the OpenBot container on schulpc without per-action approval. Not here: rc, yadm, ansible, "
-            "sudo, systemctl, SSH keys, git push, gh, Peter's claude.ai connectors, and the ptsd, file-accountant, "
-            "garmin, oci, nextcloud and zotero MCP servers. Shared MCP servers: http://mcp-gate:8790/servers/<name>/mcp."
-        ),
-        (
-            "Never deploy, publish, push, send mail or post, and never use OpenBot's Publish to the web: commit "
-            "locally on a feature branch and leave outward-facing steps to Peter or his Claude Code session. "
-            "Paths that read as empty are masked on purpose: do not work around them."
+            "You run natively on schulpc as Peter's user (Adrixan) without per-action approval: his files, SSH "
+            "keys, git, rc, yadm, ansible and sudo are all reachable, so the approval gates of the global rules "
+            "and the project AGENTS.md are yours to keep. Ask Peter in the chat before anything they gate, before "
+            "system-wide changes (packages, services, firewall) unless he asked for them, and before deleting "
+            "outside the working folder. Never use OpenBot's Publish to the web. Paths you cannot read are hidden "
+            "on purpose (third-party data): do not work around them. Shared MCP servers: "
+            "http://127.0.0.1:8790/servers/<name>/mcp. User units need XDG_RUNTIME_DIR=/run/user/1000."
         ),
         (
             "Earlier Claude Code conversations are not here: the handoff is the history. Update it after "
@@ -138,7 +137,9 @@ def collect(
         values = read_conf(conf)
         folder = project_folder(Path(values.get("RC_DIR", "")), code_root)
         if not any(folder == m or m in folder.parents for m in mounts):
-            skipped.append(f"{role}: folder {folder} is not mounted in the container")
+            skipped.append(
+                f"{role}: folder {folder} is outside {', '.join(map(str, mounts))}"
+            )
             continue
         if not folder.is_dir():
             skipped.append(f"{role}: folder {folder} does not exist")
@@ -221,8 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--classes", type=Path, required=True)
     parser.add_argument(
         "--mounts",
-        required=True,
-        help="comma-separated host folders mounted in the container",
+        default=str(Path.home()),
+        help="comma-separated folders agents may work in (default: home)",
     )
     parser.add_argument("--code-root", type=Path, default=Path.home() / "code")
     parser.add_argument("--out", type=Path, required=True)

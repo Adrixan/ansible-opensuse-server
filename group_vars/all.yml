@@ -52,7 +52,7 @@ enable_file_accountant: false     # fa-rs alone, for machines without ai_worksta
 enable_aniworld: false            # AniWorld-Downloader, native service on 127.0.0.1 (m11x)
 enable_slskd: false               # slskd Soulseek client, native service (m11x)
 enable_media_ingest: false        # media inbox -> OneDrive media library with rclone move (m11x)
-enable_openbot: false             # OpenBot self-hosted server in Docker, agents without approvals (schulpc)
+enable_openbot: false             # OpenBot native self-hosted server, agents as the login user without approvals (schulpc)
 
 # Docker group members (docker role); grants root-equivalent access
 docker_users:
