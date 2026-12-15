@@ -1,17 +1,110 @@
 {
-  "_comment": "Image scan findings of the OpenBot release image without a fixed package. Acceptance is Peter's decision; status stays pending until he answers.",
-  "image": "ghcr.io/openbot-hub/openbot:0.89.0@sha256:96967f8939f13d7ccfbb383df76dc5b10eb6dddbbadd64675e00961b6c5026b1",
+  "_comment": "Audit findings of the native OpenBot release without a fix in any OpenBot release past the 24 h cooldown. Acceptance is Peter's decision; status stays pending until he answers.",
+  "release": "OpenBot 0.89.0, OpenBot-0.89.0-x86_64.AppImage sha256 deb4becbba00b42dba3c2cceac1d8c5169a0230898ca3555d66d11eb77a10631",
   "scanned": "2026-12-15",
-  "scanner": "osv-scanner scan image",
+  "scanner": "OSV querybatch (npm) over the 272 packages bundled in resources/app.asar; osv-scanner finds no lockfile in the release and its SPDX SBOM lists one package",
   "summary": {
-    "critical": 6,
-    "high": 87,
-    "ecosystems": ["Ubuntu 24.04 base packages only (no npm, PyPI or Go findings at high or critical)"],
-    "without_fix": 91,
-    "with_fix": 2
+    "critical": 0,
+    "high": 0,
+    "moderate": 23,
+    "low": 3,
+    "advisories": 26
   },
-  "packages": ["xorg-server (Xvfb of the virtual displays)", "imlib2", "git", "bubblewrap", "openjpeg2", "ghostscript", "acl", "systemd"],
-  "exposure": "Nothing in the container listens on a published port; Xvfb uses abstract sockets inside the container network namespace. Reachable only by the agents themselves, which already run commands with full access in the container.",
-  "fixed_upstream": "xorg-server UBUNTU-CVE-2022-49737: Ubuntu lists a fixed version; the release workflow installs Ubuntu security updates at build time, so the next OpenBot release picks it up.",
+  "findings": {
+    "@hono/node-server@2.1.0": {
+      "advisories": [
+        "GHSA-jpvv-r467-5p4w",
+        "GHSA-qv5m-9pm6-hqp3",
+        "GHSA-rmxm-3fg6-px4f"
+      ],
+      "severities": [
+        "MODERATE"
+      ],
+      "fixed_in_library": [
+        "1.19.18",
+        "2.1.3",
+        "2.1.6"
+      ]
+    },
+    "fast-uri@3.1.7": {
+      "advisories": [
+        "GHSA-333x-w4r6-6crp",
+        "GHSA-hrr3-gc8f-f4qj",
+        "GHSA-w74x-v6f9-j3xg",
+        "GHSA-wjr9-j795-jxcr",
+        "GHSA-xhq7-xmqj-769h"
+      ],
+      "severities": [
+        "LOW",
+        "MODERATE"
+      ],
+      "fixed_in_library": [
+        "2.4.7",
+        "2.4.8",
+        "3.1.8",
+        "3.1.9",
+        "4.1.5",
+        "4.2.3"
+      ]
+    },
+    "hono@4.13.1": {
+      "advisories": [
+        "GHSA-3gg2-335m-rxc6",
+        "GHSA-46wx-v44x-9hh2",
+        "GHSA-4h7h-rv7c-7m2v",
+        "GHSA-4m76-xfj5-7975",
+        "GHSA-5r4p-p66f-jhc7",
+        "GHSA-crvj-82cr-hjcx",
+        "GHSA-g6gw-c38x-mqfc",
+        "GHSA-gqvv-2mrq-wpjv",
+        "GHSA-h7mg-cq63-vhpq",
+        "GHSA-hxh3-vqpv-xpqv"
+      ],
+      "severities": [
+        "LOW",
+        "MODERATE"
+      ],
+      "fixed_in_library": [
+        "4.13.11",
+        "4.13.16",
+        "4.13.5",
+        "4.13.7"
+      ]
+    },
+    "ip-address@10.5.0": {
+      "advisories": [
+        "GHSA-2vr4-cq9g-pvrc",
+        "GHSA-h3mg-xc3c-68pw",
+        "GHSA-j6r3-76f7-8jcv",
+        "GHSA-rpw4-54j3-4h4q",
+        "GHSA-rxp7-6hxx-x8q5"
+      ],
+      "severities": [
+        "MODERATE"
+      ],
+      "fixed_in_library": [
+        "10.5.1",
+        "10.7.1",
+        "10.7.4"
+      ]
+    },
+    "qs@6.15.3": {
+      "advisories": [
+        "GHSA-4mjr-xmp4-gh2g",
+        "GHSA-6pq8-jhm2-2vcw",
+        "GHSA-x5fp-wj9c-mxmx"
+      ],
+      "severities": [
+        "MODERATE"
+      ],
+      "fixed_in_library": [
+        "6.16.0",
+        "6.16.1"
+      ]
+    }
+  },
+  "fix": "Each library has a fixed release, but the packages are inside the signed app.asar: only an OpenBot release can ship them. openbot-update installs the next release past the cooldown weekly.",
+  "not_scanned": "Native binaries of the release (Electron, cua-driver, remote-desktop-runtime, bundled CLIs). The system libraries come from openSUSE and follow zypper dup.",
+  "exposure": "The server publishes no port; the hono servers inside listen for the app's own clients. Agents already run with the user's rights and sudo.",
   "status": "pending Peter's acceptance (asked 2026-12-15)"
 }

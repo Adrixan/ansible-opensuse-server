@@ -1,23 +1,7 @@
 ---
-- name: Apply openbot-egress
-  ansible.builtin.systemd_service:
-    name: openbot-egress.service
-    state: restarted
-    daemon_reload: true
-  ignore_errors: "{{ ansible_check_mode }}"
-
-- name: Restart openbot-mcp-gate
-  ansible.builtin.systemd_service:
-    name: openbot-mcp-gate.service
-    state: restarted
-    daemon_reload: true
-  ignore_errors: "{{ ansible_check_mode }}"
-
-# The compose unit runs `docker compose up` in the foreground: a restart recreates the container from the
-# current compose file and .env
 - name: Restart openbot
   ansible.builtin.systemd_service:
-    name: docker-compose@openbot.service
+    name: openbot.service
     state: restarted
     daemon_reload: true
   ignore_errors: "{{ ansible_check_mode }}"
