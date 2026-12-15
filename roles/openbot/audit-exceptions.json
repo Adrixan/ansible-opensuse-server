@@ -1,5 +1,5 @@
 {
-  "_comment": "Audit findings of the native OpenBot release without a fix in any OpenBot release past the 24 h cooldown. Acceptance is Peter's decision; status stays pending until he answers.",
+  "_comment": "Audit findings of the native OpenBot release without a fix in any OpenBot release past the 24 h cooldown. Accepted by Peter on 2026-12-15; review again when a new OpenBot release is installed.",
   "release": "OpenBot 0.89.0, OpenBot-0.89.0-x86_64.AppImage sha256 deb4becbba00b42dba3c2cceac1d8c5169a0230898ca3555d66d11eb77a10631",
   "scanned": "2026-12-15",
   "scanner": "OSV querybatch (npm) over the 272 packages bundled in resources/app.asar; osv-scanner finds no lockfile in the release and its SPDX SBOM lists one package",
@@ -106,5 +106,11 @@
   "fix": "Each library has a fixed release, but the packages are inside the signed app.asar: only an OpenBot release can ship them. openbot-update installs the next release past the cooldown weekly.",
   "not_scanned": "Native binaries of the release (Electron, cua-driver, remote-desktop-runtime, bundled CLIs). The system libraries come from openSUSE and follow zypper dup.",
   "exposure": "The server publishes no port; the hono servers inside listen for the app's own clients. Agents already run with the user's rights and sudo.",
-  "status": "pending Peter's acceptance (asked 2026-12-15)"
+  "status": "accepted",
+  "accepted": {
+    "by": "Peter",
+    "at": "2026-12-15",
+    "words": "accept audit exceptions",
+    "reason": "no fixed OpenBot release exists; the findings are moderate or low and sit inside the bundled app"
+  }
 }
