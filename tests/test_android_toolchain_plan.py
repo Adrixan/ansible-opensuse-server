@@ -32,12 +32,13 @@ DAY = 86400.0
 BASE = "https://dl.google.com/android/repository/"
 
 
-def pkg(path, rev, channel, url, host_os="linux", host_arch=None):
+def pkg(path, rev, channel, url, host_os="linux", host_arch=None, preview=None):
     major, minor, micro = (rev + (0, 0))[:3]
+    pre = f"<preview>{preview}</preview>" if preview else ""
     arch = f"<host-arch>{host_arch}</host-arch>" if host_arch else ""
     hos = f"<host-os>{host_os}</host-os>" if host_os else ""
     return (f'<remotePackage path="{path}"><revision><major>{major}</major><minor>{minor}</minor>'
-            f'<micro>{micro}</micro></revision><channelRef ref="{channel}"/><archives><archive><complete>'
+            f'<micro>{micro}</micro>{pre}</revision><channelRef ref="{channel}"/><archives><archive><complete>'
             f'<size>1</size><checksum type="sha1">{"a" * 40}</checksum><url>{url}</url></complete>{hos}{arch}'
             f'</archive></archives></remotePackage>')
 
@@ -50,6 +51,16 @@ REPO = ("<repo><channel id='channel-0'>stable</channel><channel id='channel-2'>d
         + pkg("emulator", (37, 2, 12), "channel-0", "emu-x64.zip", host_arch="x64")
         + pkg("cmdline-tools;22.0", (22, 0), "channel-0", "commandlinetools-linux-15859902_latest.zip")
         + pkg("cmdline-tools;23.0", (23, 0), "channel-0", "commandlinetools-linux-16111833_latest.zip")
+        + pkg("cmdline-tools;24.0", (24, 0), "channel-0", "commandlinetools-linux-17000000_latest.zip", preview=1)
+        + pkg("platform-tools", (37, 0, 9), "channel-0", "pt-37.0.9-rc1-linux.zip", preview=1)
+        # NDK: every version is its own path; release candidates sit on the stable channel with <preview>
+        + pkg("ndk;29.0.14206865", (29, 0, 14206865), "channel-0", "ndk-r29-linux.zip")
+        + pkg("ndk;30.0.16248370", (30, 0, 16248370), "channel-0", "ndk-r30-linux.zip")
+        + pkg("ndk;30.0.16138531", (30, 0, 16138531), "channel-0", "ndk-r30-rc1-linux.zip", preview=1)
+        + pkg("ndk;30.1.17000000", (30, 1, 17000000), "channel-0", "ndk-r30b-rc1-linux.zip", preview=1)
+        + pkg("ndk;31.0.16996043", (31, 0, 16996043), "channel-1", "ndk-r31-beta1-linux.zip", preview=1)
+        + pkg("ndk-bundle", (40, 0, 0), "channel-0", "ndk-bundle-linux.zip")
+        + pkg("ndk;32.0.1", (32, 0, 1), "channel-0", "ndk-r32-darwin.zip", host_os="macosx")
         + "</repo>")
 SYSIMG = ("<repo><channel id='channel-0'>stable</channel>"
           + pkg("system-images;android-36;google_apis;x86_64", (7,), "channel-0", "x86_64-36_r07.zip", host_os=None)
@@ -125,6 +136,14 @@ check("stable channel only, linux only", best[0] == (37, 0, 1) and best[1]["url"
 best = atp.latest_stable(root, "emulator")
 check("x64 archive chosen over aarch64", best[0] == (37, 2, 12) and best[1]["url"] == "emu-x64.zip")
 check("unknown package -> None", atp.latest_stable(root, "nope") is None)
+check("preview on the stable channel skipped", atp.latest_stable(root, "platform-tools")[0] == (37, 0, 1))
+ndk = atp.latest_stable_match(root, atp.family_matcher("ndk;*"))
+check("ndk;* -> newest stable non-preview linux ndk", ndk is not None and ndk[0] == "ndk;30.0.16248370"
+      and ndk[2]["url"] == "ndk-r30-linux.zip")
+check("family never matches ndk-bundle", not atp.family_matcher("ndk;*")("ndk-bundle")
+      and not atp.family_matcher("ndk;*")("ndk;30.0.1;x") and not atp.family_matcher("ndk;*")("ndk;latest"))
+check("odd family name raises", raises(lambda: atp.family_matcher("Bad Name;*"))
+      and raises(lambda: atp.family_matcher(";*")))
 check("bad system image path raises", raises(lambda: atp.sysimg_xml_url("system-images;android-36", BASE, "3")))
 
 pkgs = ["platform-tools", "emulator", "system-images;android-36;google_apis;x86_64"]
@@ -146,6 +165,24 @@ with tempfile.TemporaryDirectory() as d:
     check("outdated image (source.properties) updated",
           {"path": pkgs[2], "revision": "7.0.0", "installed": "6.0.0"} in p["install"])
     check("missing package raises", raises(lambda: atp.plan_sdk(["nope"], sdk, BASE, "3", NOW, DAY, get, lm_old)))
+    check("system image family raises", raises(lambda: atp.plan_sdk(
+        ["system-images;android-36;google_apis;*"], sdk, BASE, "3", NOW, DAY, get, lm_old)))
+    p = atp.plan_sdk(["ndk;*"], sdk, BASE, "3", NOW, DAY, get, lm_old)
+    check("ndk;* installs the resolved path", p["install"] == [
+        {"path": "ndk;30.0.16248370", "revision": "30.0.16248370", "installed": None}])
+    p = atp.plan_sdk(["ndk;*"], sdk, BASE, "3", NOW, DAY, get, lm_young)
+    check("young ndk deferred under its resolved path", [x["path"] for x in p["deferred"]] == ["ndk;30.0.16248370"])
+    old = sdk / "ndk" / "29.0.14206865"
+    old.mkdir(parents=True)
+    (old / "source.properties").write_text("Pkg.Revision = 29.0.14206865\n")
+    p = atp.plan_sdk(["ndk;*"], sdk, BASE, "3", NOW, DAY, get, lm_old)
+    check("older ndk installed -> newest added beside it", [x["path"] for x in p["install"]] == ["ndk;30.0.16248370"])
+    new = sdk / "ndk" / "30.0.16248370"
+    new.mkdir(parents=True)
+    (new / "source.properties").write_text("Pkg.Desc = Android NDK\nPkg.Revision = 30.0.16248370\n")
+    p = atp.plan_sdk(["ndk;*"], sdk, BASE, "3", NOW, DAY, get, lm_old)
+    check("newest ndk installed -> current", not p["install"] and p["current"] == [
+        {"path": "ndk;30.0.16248370", "revision": "30.0.16248370"}])
 
     # --- command-line tools
     name, sha = atp.studio_cmdline_tools(STUDIO)
@@ -154,7 +191,7 @@ with tempfile.TemporaryDirectory() as d:
     p = atp.plan_cmdline_tools(sdk, BASE, "3", NOW, DAY, get, lm_young)
     check("fresh host, young zip deferred", p["deferred"] and not p["upgrade"])
     p = atp.plan_cmdline_tools(sdk, BASE, "3", NOW, DAY, get, lm_old)
-    check("newest stable XML revision, SHA-1 from the XML", p["upgrade"] and p["revision"] == "23.0.0"
+    check("newest stable XML revision (preview 24.0 skipped), SHA-1 from the XML", p["upgrade"] and p["revision"] == "23.0.0"
           and p["sha1"] == "a" * 40 and p["archive"] == "commandlinetools-linux-16111833_latest.zip")
     check("  studio lists another build: no SHA-256", p["sha256"] is None)
     page_new = STUDIO.replace("15859902", "16111833")
