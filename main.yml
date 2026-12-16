@@ -308,5 +308,7 @@
     - name: Include openbot role
       ansible.builtin.include_role:
         name: openbot
+        apply:
+          tags: [openbot]
       when: enable_openbot | default(false) | bool
       tags: [openbot]

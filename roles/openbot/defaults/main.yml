@@ -81,3 +81,13 @@ openbot_inaccessible_paths: []
 # (~/.config/ai/env.local); never in git. Empty: the existing value on the host stays.
 openbot_copilot_token: "{{ lookup('env', 'COPILOT_GITHUB_TOKEN') }}"
 openbot_timezone: Europe/Vienna
+
+# Loopback SSH tunnels to MCP servers that stay on another host with their keys (Peter, 2026-12-16: trip planning
+# moves from the agentbox rc roles into OpenBot; the trip MCP servers, their API keys and the Tasks-only Nextcloud
+# app password stay on the agentbox). Each tunnel is a system unit openbot-tunnel-<name>.service running as the
+# service user with its own key (~/.ssh/id_ed25519_openbot_tunnel, made here); the far side authorizes that key
+# forward-only (vps-maintenance travel_box: restrict,port-forwarding,permitopen). OpenBot reaches the servers at
+# http://127.0.0.1:<local_port>/servers/<name>/mcp. Empty list: no tunnels.
+openbot_tunnel_key: "{{ openbot_service_home }}/.ssh/id_ed25519_openbot_tunnel"
+openbot_mcp_tunnels:
+  - { name: agentbox, host: agentbox, local_port: 8791, remote_port: 8790 }
