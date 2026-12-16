@@ -2,7 +2,7 @@
 # OpenBot, native self-hosted server (see defaults/main.yml). Remove everything: `sudo openbot logout`,
 # `sudo systemctl disable --now openbot`, delete /etc/systemd/system/openbot.service{,.d}, /opt/OpenBot,
 # /usr/local/bin/openbot, /usr/local/sbin/openbot-{update,install-release}, /etc/topgrade/post.d/72-openbot,
-# /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
+# /etc/systemd/system/openbot-tunnel-*.service, /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
 # is ~/.config/OpenBot, ~/.config/openbot-hosted, /srv/openbot-hosted and /srv/openbot-keyring (delete them
 # together or keep them together: the keyring holds the key of the data); backups in /var/backups/openbot.
 
@@ -115,6 +115,71 @@
       InaccessiblePaths=-{{ path }}
       {% endfor %}
   notify: Restart openbot
+
+- name: Create the forward-only tunnel key
+  community.crypto.openssh_keypair:
+    path: "{{ openbot_tunnel_key }}"
+    type: ed25519
+    comment: "openbot-tunnel@{{ ansible_facts.hostname }}"
+    owner: "{{ openbot_service_user }}"
+    group: "{{ openbot_service_user }}"
+    mode: '0600'
+    regenerate: never
+  when: openbot_mcp_tunnels | length > 0
+
+- name: Read the tunnel public key
+  ansible.builtin.slurp:
+    src: "{{ openbot_tunnel_key }}.pub"
+  register: openbot_tunnel_pub
+  when: openbot_mcp_tunnels | length > 0 and not ansible_check_mode
+
+- name: Show the tunnel public key (authorize it forward-only on the far side)
+  ansible.builtin.debug:
+    msg: "{{ openbot_tunnel_pub.content | b64decode | trim }}"
+  when: openbot_tunnel_pub.content is defined
+
+- name: Install the MCP tunnel units
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/openbot-tunnel-{{ item.name }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible (role openbot), changes are overwritten
+      [Unit]
+      Description=OpenBot MCP tunnel to {{ item.host }} (127.0.0.1:{{ item.local_port }} -> {{ item.host }} 127.0.0.1:{{ item.remote_port }})
+      Wants=network-online.target
+      After=network-online.target
+      Before=openbot.service
+
+      [Service]
+      User={{ openbot_service_user }}
+      # SELinux (targeted): init_t may not execute ssh_exec_t directly; through bin_t (env) the unit runs as
+      # unconfined_service_t, the same domain as openbot.service
+      ExecStart=/usr/bin/env /usr/bin/ssh -N -T -i {{ openbot_tunnel_key }} -o IdentitiesOnly=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none -L 127.0.0.1:{{ item.local_port }}:127.0.0.1:{{ item.remote_port }} {{ item.host }}
+      Restart=always
+      RestartSec=15
+      NoNewPrivileges=yes
+      PrivateTmp=yes
+      ProtectSystem=strict
+
+      [Install]
+      WantedBy=multi-user.target
+  loop: "{{ openbot_mcp_tunnels }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbot_tunnel_units
+
+- name: Enable and start the MCP tunnels
+  ansible.builtin.systemd_service:
+    name: "openbot-tunnel-{{ item.item.name }}.service"
+    enabled: true
+    state: "{{ 'restarted' if item.changed else 'started' }}"
+    daemon_reload: true
+  loop: "{{ openbot_tunnel_units.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: not ansible_check_mode
 
 - name: Install the weekly update hook
   ansible.builtin.copy:
