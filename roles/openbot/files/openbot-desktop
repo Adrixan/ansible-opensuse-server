@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Managed by Ansible (role openbot, openbot_desktop_client), changes are overwritten.
+# OpenBot desktop app with its own profile. The server of this computer (openbot.service, cold standby) owns
+# ~/.config/OpenBot: the app on that folder would start a second copy of the account's agents and routines and
+# write into the standby data. This launcher always gives the app ~/.config/OpenBot-desktop, so the app is a
+# client of the account's servers (the lease holder) with an empty server of its own.
+set -euo pipefail
+
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+profile=$config/OpenBot-desktop
+
+for arg in "$@"; do
+  case $arg in
+    --user-data-dir | --user-data-dir=*)
+      echo "openbot-desktop: the profile is fixed to $profile" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ "$(realpath -m -- "$profile")" = "$(realpath -m -- "$config/OpenBot")" ]; then
+  echo "openbot-desktop: refusing the server profile $config/OpenBot" >&2
+  exit 2
+fi
+
+install -d -m 0700 -- "$profile"
+exec /opt/OpenBot/app/openbot --user-data-dir="$profile" "$@"
