@@ -1,5 +1,13 @@
 # Session Handoff State
 
+## 2026-12-16: OpenBot agents merged from 97 to 8 (Peter: "Would it be better to reduce them to fewer with clear roles? Adapt the setup to fit this platform"; answers: ~8 agents, delete the old ones, keep all MCP servers on all agents)
+- Kept and rewritten with update_profile (all claude-opus-5-5): Code (e00ccc9e, high), Infra & Ops (this agent, d275c670, former "Code: ansible-opensuse-server", high), Clients (783b5935, former VOPEX, VOPEX plus neon-core, medium to high), Teaching & PTSD (5f008063, medium to high), PhD (943e4b4f), Research (d685bcee, former Deep Research), Projects & Media (e10ca55a, medium; vault projects, Music/Voice/Visual, ElevenLabs only here), WhatsApp Orchestrator unchanged. Every description ends with a shared tail (global rules, approval gates kept, read AGENTS.md and `.agents/` first, hand other work to the matching teammate, educator and trips stay rc roles via `rc send`).
+- Deleted 90 agents with delete_agent (max 20 ids per call; 90 ok, 0 failed). They had no chats, workspaces held only OpenBot default skills; project state stays in each repo's AGENTS.md and `.agents/`.
+- Sidebar sections: Work (Code, Infra & Ops, Clients), School (Teaching & PTSD), Knowledge (PhD, Research), Personal (Projects & Media), Integrations (WhatsApp).
+- Trade-off noted to Peter: no per-agent MCP limits, so client and minors'-data separation rests on the descriptions only; one agent handles one request at a time.
+- Docs: WORKSTATION-details OpenBot "Agents", GETTING-STARTED "State 2026-12-16". Map itself untouched (AGENTS.md plus map at 24,501 of 24,576 bytes).
+- Open: github MCP needs Peter's sign-in app or token (Marketplace, Apps); then test_mcp_server github.
+
 ## 2026-12-15 21:50 to 22:40: OpenBot agents on Claude with all MCP servers (Peter: "Use claude from within openbot, accept audit exceptions, ignore the license issue ... set the imported agents to sensible models, make sure they retain the full functionality ..., can interface with educator and travel greeter and have access to all mcps")
 - Decisions recorded (merge feat/openbot-claude-decisions): `roles/openbot/audit-exceptions.json` accepted; AGENTS.md openbot rule: Claude via Peter's own login with "Use my Claude Code setup", licence ignored, changes only via OpenBot's agent tools and the Local scripts API. yadm: `rc hook turn-done` returns early inside OpenBot agents (`CLAUDE_AGENT_SDK_CLIENT_APP=openbot/*` or `OPENBOT_AGENT_PROCESS`).
 - Peter turned on "Use my Claude Code setup", Claude as default provider, and Local scripts on agent "Code: ansible-opensuse-server" (agent-d275c670-...). Driven with `node /opt/OpenBot/app/resources/cli/openbot-cli.mjs` (task files in `.scratch/openbot-import/task*.md`).
