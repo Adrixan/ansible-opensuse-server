@@ -1,0 +1,70 @@
+---
+# Manim Community Edition for teaching and Prof. Aufner explainer videos (Peter, 2026-12-16: chose Manim CE over
+# 3b1b's ManimGL: CPU rendering with Cairo on the text-mode workstation, stable docs, manim-slides and manim-dsa).
+manim_user: "{{ target_user | default('Adrixan') }}"
+manim_user_home: "{{ target_user_home | default('/home/' + manim_user) }}"
+
+# pycairo and manimpango ship no Linux wheels, so uv builds them against these headers
+manim_build_packages:
+  - cairo-devel
+  - pango-devel
+  - pkgconf
+  - gcc
+  - python313-devel
+
+# ffmpeg comes from multimedia_codecs (Packman ffmpeg-N); installed here only where no ffmpeg binary exists,
+# so the role never swaps an installed ffmpeg-N for another
+manim_ffmpeg_package: ffmpeg
+
+# LaTeX for Tex/MathTex (the set Manim CE's docs list, plus German hyphenation for German labels)
+manim_tex_packages:
+  - texlive-latex
+  - texlive-latex-bin
+  - texlive-dvisvgm
+  - texlive-dvips  # PostScript headers (tex.pro) dvisvgm needs
+  - texlive-standalone
+  - texlive-preview
+  - texlive-amsfonts
+  - texlive-doublestroke
+  - texlive-rsfs
+  - texlive-relsize
+  - texlive-ragged2e
+  - texlive-microtype
+  - texlive-physics
+  - texlive-setspace
+  - texlive-cm-super
+  - texlive-mathastext
+  - texlive-wasysym
+  - texlive-xcolor
+  - texlive-babel-english
+  - texlive-babel-german
+
+# Bioluminescent Night fonts for Pango text: Inter comes from the desktop, JetBrains Mono from zypper,
+# Space Grotesk (not packaged) from its upstream release below
+manim_font_packages:
+  - jetbrains-mono-fonts
+  - dejavu-fonts
+
+# Space Grotesk 2.0.0 is upstream's only release (2020) and carries no release digest, so the sha256 of the
+# archive is recorded here (exception to the no-pin rule: static artefact without upstream checksum)
+manim_space_grotesk_url: https://github.com/floriankarsten/space-grotesk/releases/download/2.0.0/SpaceGrotesk-2.0.0.zip
+manim_space_grotesk_sha256: 53b415577d4139248555300710bea0d268c7a5be67b93de53b716a9736cabffd
+manim_font_dir: /usr/share/fonts/truetype/space-grotesk
+
+# One uv tool environment: `manim`, `manim-slides`; the explainer-video skill links projects' .venv to it.
+# Floors = latest release at setup (without them uv backtracked to faster-whisper 0.5.1 and a source build of av 10)
+manim_uv_package: manim>=0.22.1
+# System Python with matching headers (python313-devel): uv's default 3.15 has no onnxruntime wheels yet
+# (faster-whisper needs them); raise together with the -devel package once onnxruntime ships cp315
+manim_uv_python: "3.13"
+manim_uv_with:
+  - manim-slides>=5.7.1
+  - manim-dsa>=0.4.0
+  - faster-whisper>=1.2.1
+  - opencv-python-headless>=5.1.0.95
+  - mpmath>=1.4.1
+  - scipy>=1.18.1
+manim_uv_executables_from:
+  - manim-slides
+manim_uv_tool_dir: "{{ manim_user_home }}/.local/share/uv/tools/manim"
+manim_smoke_dir: "{{ manim_user_home }}/.cache/manim-smoke"

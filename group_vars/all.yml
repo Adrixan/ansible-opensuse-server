@@ -28,6 +28,7 @@ enable_docker: false
 enable_flatpak_setup: false
 enable_obsidian: false
 enable_zotero: false
+enable_manim: false              # Manim CE, LaTeX, brand fonts for explainer videos (schulpc renders)
 enable_ai_workstation: false
 enable_ai_desktop: false
 enable_syncthing_daemon: false

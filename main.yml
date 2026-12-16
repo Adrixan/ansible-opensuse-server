@@ -155,6 +155,12 @@
       when: enable_zotero | default(false) | bool
       tags: [zotero]
 
+    - name: Include manim role
+      ansible.builtin.include_role:
+        name: manim
+      when: enable_manim | default(false) | bool
+      tags: [manim]
+
     - name: Include syncthing_daemon role
       ansible.builtin.include_role:
         name: syncthing_daemon
