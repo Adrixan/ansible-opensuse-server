@@ -3,7 +3,7 @@
 # `sudo systemctl disable --now openbot`, delete /etc/systemd/system/openbot.service{,.d}, /opt/OpenBot,
 # /usr/local/bin/openbot, /usr/local/sbin/openbot-{update,install-release}, /etc/topgrade/post.d/72-openbot,
 # /etc/systemd/system/openbot-tunnel-*.service, /usr/local/bin/openbot-desktop,
-# /usr/share/applications/openbot-desktop.desktop (desktop app profile: ~/.config/OpenBot-desktop), the standby files (tasks/standby.yml), /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
+# /usr/share/applications/openbot.desktop (desktop app profile: ~/.config/OpenBot-desktop), the standby files (tasks/standby.yml), /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
 # is ~/.config/OpenBot, ~/.config/openbot-hosted, /srv/openbot-hosted and /srv/openbot-keyring (delete them
 # together or keep them together: the keyring holds the key of the data); backups in /var/backups/openbot.
 
@@ -214,9 +214,10 @@
     mode: '0755'
   when: openbot_desktop_client | bool
 
+# The app registers itself as the openbot:// handler under the name openbot.desktop (xdg-settings)
 - name: Add the desktop app to the application menu
   ansible.builtin.copy:
-    dest: /usr/share/applications/openbot-desktop.desktop
+    dest: /usr/share/applications/openbot.desktop
     owner: root
     group: root
     mode: '0644'
@@ -231,7 +232,7 @@
       Terminal=false
       StartupWMClass=openbot
       MimeType=x-scheme-handler/openbot;
-      Categories=Network;Development;
+      Categories=Development;
   register: openbot_desktop_entry
   when: openbot_desktop_client | bool
 
@@ -241,7 +242,7 @@
     state: absent
   loop:
     - /usr/local/bin/openbot-desktop
-    - /usr/share/applications/openbot-desktop.desktop
+    - /usr/share/applications/openbot.desktop
   register: openbot_desktop_removed
   when: not openbot_desktop_client | bool
 
