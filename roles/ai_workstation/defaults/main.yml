@@ -363,6 +363,9 @@ ai_workstation_lease_takeover_roles: [greeter]
 # Services that run only on the holder (ExecCondition drop-in); for jobs present on both machines
 ai_workstation_lease_gated_user_units: []
 ai_workstation_lease_gated_system_units: []
+# argv run with `stop` before a release frees the lease (workstation-lease.py docstring); hosts with the
+# OpenBot cold standby set ["/usr/bin/sudo", "-n", "/usr/local/sbin/openbot-standby"] (role openbot)
+ai_workstation_lease_hook: []
 # ~/code alike on every workstation through the git remotes (tasks/code_sync.yml); repositories named here
 # stay off this machine (set per machine in its hosts file)
 ai_workstation_code_sync: true

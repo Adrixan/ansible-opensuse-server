@@ -91,3 +91,17 @@ openbot_timezone: Europe/Vienna
 openbot_tunnel_key: "{{ openbot_service_home }}/.ssh/id_ed25519_openbot_tunnel"
 openbot_mcp_tunnels:
   - { name: agentbox, host: agentbox, local_port: 8791, remote_port: 8790 }
+
+# Cold standby between the two workstations (Peter, 2026-12-16, "Cold clone"; files/openbot-standby): OpenBot
+# runs on the holder of the workstation lease only (role ai_workstation, ai_workstation_lease). The holder copies
+# its data every openbot_standby_interval seconds to the peer (an ssh alias of the service user), which keeps
+# OpenBot stopped and starts it with the newest copy when the lease moves there. The keyring travels with the
+# data: only between disk-encrypted machines of the same user. Set on both hosts in the hosts file, with
+# ai_workstation_lease_hook=["/usr/bin/sudo","-n","/usr/local/sbin/openbot-standby"] for hand-overs.
+openbot_standby: false
+openbot_standby_peer: ""
+openbot_standby_interval: 900
+# A staged copy older than this does not start on a takeover (routines would catch up on stale state);
+# `sudo openbot-standby promote` starts it anyway
+openbot_standby_max_age: 21600
+openbot_standby_lease_config: "{{ openbot_service_home }}/.config/workstation-lease/config.json"

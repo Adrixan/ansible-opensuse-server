@@ -7,5 +7,6 @@
   "fence_margin": ai_workstation_lease_fence_margin | int,
   "auto_takeover": ai_workstation_lease_auto_takeover | bool,
   "takeover_roles": ai_workstation_lease_takeover_roles,
-  "rc_bin": ai_workstation_user_home ~ "/.local/bin/rc"
+  "rc_bin": ai_workstation_user_home ~ "/.local/bin/rc",
+  "hook": ai_workstation_lease_hook
 } | to_nice_json(indent=2) }}

@@ -2,7 +2,7 @@
 # OpenBot, native self-hosted server (see defaults/main.yml). Remove everything: `sudo openbot logout`,
 # `sudo systemctl disable --now openbot`, delete /etc/systemd/system/openbot.service{,.d}, /opt/OpenBot,
 # /usr/local/bin/openbot, /usr/local/sbin/openbot-{update,install-release}, /etc/topgrade/post.d/72-openbot,
-# /etc/systemd/system/openbot-tunnel-*.service, /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
+# /etc/systemd/system/openbot-tunnel-*.service, the standby files (tasks/standby.yml), /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
 # is ~/.config/OpenBot, ~/.config/openbot-hosted, /srv/openbot-hosted and /srv/openbot-keyring (delete them
 # together or keep them together: the keyring holds the key of the data); backups in /var/backups/openbot.
 
@@ -204,10 +204,14 @@
     state: absent
   when: not openbot_post_hook | bool
 
+- name: Set up the cold standby
+  ansible.builtin.import_tasks: standby.yml
+
+# On a standby host openbot-standby starts OpenBot on the lease holder (the ExecCondition skips any other start)
 - name: Enable and start OpenBot
   ansible.builtin.systemd_service:
     name: openbot.service
     enabled: true
-    state: started
+    state: "{{ omit if openbot_standby | bool else 'started' }}"
     daemon_reload: true
   when: not ansible_check_mode

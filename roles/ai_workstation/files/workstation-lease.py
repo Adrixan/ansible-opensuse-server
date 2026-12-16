@@ -17,6 +17,10 @@ wins, and the branch never grows a history. Times are epoch seconds of the write
   `rc up`, and optional ExecCondition drop-ins on timers' services (`check`).
 - `acquire --force` takes a valid lease (new epoch) when the other machine cannot be asked: it may still
   be writing, so conflict copies can follow. The epoch rises with every change of holder.
+- Optional `hook` (argv list): runs with `stop` under the lease lock before a release frees the lease, so
+  a service that must run on the holder only stops and hands its data over first (OpenBot cold standby,
+  Peter 2026-12-16: role openbot, `openbot-standby`, whose own timer starts it on the holder). A failed
+  `stop` hook keeps the lease (the service may still run here).
 Design: vault report Research/Reports/2026-11-03-schulpc-xps-mirror (section 4); Peter's decision D33 B.
 """
 from __future__ import annotations
@@ -47,6 +51,10 @@ class NetError(Exception):
     """The arbiter could not be reached (network, GitHub, authentication)."""
 
 
+class HookError(Exception):
+    """The stop hook failed before a release: the lease stays with this host."""
+
+
 @dataclass
 class Config:
     remote: str
@@ -60,6 +68,8 @@ class Config:
     rc_bin: str = str(Path.home() / ".local" / "bin" / "rc")
     git_timeout: int = 30
     stop_wait_min: int = 2
+    hook: list[str] = field(default_factory=list)
+    hook_timeout: int = 900
 
     def __post_init__(self) -> None:
         self.state_dir = Path(os.path.expanduser(str(self.state_dir)))
@@ -68,7 +78,7 @@ class Config:
             raise ValueError("remote missing")
         if not NAME_RE.match(self.host):
             raise ValueError(f"invalid host name {self.host!r}")
-        for name in ("ttl", "grace", "fence_margin", "git_timeout", "stop_wait_min"):
+        for name in ("ttl", "grace", "fence_margin", "git_timeout", "stop_wait_min", "hook_timeout"):
             v = getattr(self, name)
             if not isinstance(v, int) or isinstance(v, bool) or v < 1:
                 raise ValueError(f"{name} must be a positive integer")
@@ -76,6 +86,9 @@ class Config:
             raise ValueError("ttl must exceed fence_margin by at least 120 s")
         if not all(isinstance(r, str) and ROLE_RE.match(r) for r in self.takeover_roles):
             raise ValueError("invalid takeover role name")
+        if not isinstance(self.hook, list) or not all(isinstance(a, str) and a for a in self.hook) \
+                or (self.hook and not self.hook[0].startswith("/")):
+            raise ValueError("hook must be an argv list starting with an absolute path")
 
 
 def load_config(path: Path, state_dir: str | None = None) -> Config:
@@ -202,11 +215,20 @@ class Remote:
         raise NetError(f"push failed: {(p.stderr or p.stdout).strip()[:300]}")
 
 
+def run_hook(argv: list[str], timeout: int) -> int:
+    try:
+        return subprocess.run(argv, timeout=timeout).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return 124
+
+
 class Lease:
-    def __init__(self, cfg: Config, clock: Callable[[], float] = time.time, roles: Roles | None = None) -> None:
+    def __init__(self, cfg: Config, clock: Callable[[], float] = time.time, roles: Roles | None = None,
+                 hook_runner: Callable[[list[str], int], int] = run_hook) -> None:
         self.cfg = cfg
         self.clock = clock
         self.roles = roles or SystemdRoles(cfg.rc_bin)
+        self.hook_runner = hook_runner
         self.remote = Remote(cfg.remote, cfg.state_dir / "repo.git", cfg.host, cfg.git_timeout)
 
     # --- local files -------------------------------------------------------------------------------
@@ -246,6 +268,10 @@ class Lease:
     def _unlock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+    def _hook(self, event: str) -> int:
+        """Run the hook with `event` (caller holds the lock); 0 when there is no hook."""
+        return self.hook_runner([*self.cfg.hook, event], self.cfg.hook_timeout) if self.cfg.hook else 0
 
     # --- state logic -------------------------------------------------------------------------------
     def _valid_for_other(self, st: dict | None) -> bool:
@@ -328,6 +354,9 @@ class Lease:
             sha, st = self.remote.read()
             if not st or st.get("holder") != self.cfg.host:
                 return False
+            rc = self._hook("stop")
+            if rc != 0:
+                raise HookError(f"stop hook failed ({rc}); the lease stays here")
             free = {"holder": "", "epoch": int(st.get("epoch", 0)), "expires": 0, "renewed": int(self.clock()),
                     "released_by": self.cfg.host}
             if not self.remote.write(sha, free):
@@ -484,6 +513,9 @@ def main(argv: list[str] | None = None) -> int:
     except NetError as e:
         print(f"workstation-lease: {e}", file=sys.stderr)
         return 2
+    except HookError as e:
+        print(f"workstation-lease: {e}", file=sys.stderr)
+        return 4
     return 2
 
 

@@ -6,7 +6,9 @@
 # the x86_64 AppImage checked against latest-linux.yml (sha512) and SHA256SUMS-linux.txt, and its provenance (a
 # Sigstore entry for its sha256 signed by the release workflow at the tag); a backup of the OpenBot data with
 # the service stopped; install with openbot-install-release; a health check. A failed start restores the
-# previous release together with its data: never an older release on migrated data.
+# previous release together with its data: never an older release on migrated data. A stopped OpenBot (the
+# cold standby of openbot-standby) is updated and stays stopped: no start, no health check. The run holds
+# /run/openbot-maintenance.lock, so openbot-standby neither starts nor copies OpenBot meanwhile.
 # Last line: UP_TO_DATE, CHANGED, HELD, ROLLED_BACK or FAILED (the nightly report reads it).
 # Usage: openbot-update [--check]   (--check: report what would happen, change nothing)
 set -euo pipefail
@@ -57,6 +59,15 @@ done
 
 $CHECK && { echo "CHANGED: openbot $have -> $target (check only, nothing done)"; exit 0; }
 
+# openbot-standby runs this with the lock already held (OPENBOT_MAINTENANCE_LOCKED=1)
+if [[ ${OPENBOT_MAINTENANCE_LOCKED:-} != 1 ]]; then
+  exec 9>/run/openbot-maintenance.lock
+  flock -w 1800 9 || fail "update of $have -> $target: openbot-standby is busy (lock held for 30 min)"
+fi
+was_active=false
+systemctl is-active --quiet openbot.service && was_active=true
+start_again() { if $was_active; then systemctl start openbot.service; fi; }
+
 base="https://github.com/$REPO/releases/download/$tag"
 name="OpenBot-$target-x86_64.AppImage"
 mkdir -p "$CACHE"
@@ -102,13 +113,18 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 backup="$BACKUPS/openbot-data-$have-$stamp.tar.zst"
 systemctl stop openbot.service
 if ! tar --zstd -C / -cpf "$backup.partial" "${present[@]}"; then
-  rm -f "$backup.partial"; systemctl start openbot.service; fail "backup of the OpenBot data failed; still on $have"
+  rm -f "$backup.partial"; start_again; fail "backup of the OpenBot data failed; still on $have"
 fi
 mv "$backup.partial" "$backup"
 find "$BACKUPS" -maxdepth 1 -name 'openbot-data-*.tar.zst' -printf '%T@ %p\n' | sort -rn | tail -n +"$((KEEP + 1))" | cut -d' ' -f2- | xargs -r rm -f --
 
 if ! /usr/local/sbin/openbot-install-release "$CACHE/$name" "$sha256" "$user"; then
-  systemctl start openbot.service; fail "install of $target failed; still on $have"
+  start_again; fail "install of $target failed; still on $have"
+fi
+if ! $was_active; then
+  find "$CACHE" -maxdepth 1 -name 'OpenBot-*-x86_64.AppImage' ! -name "$name" -delete
+  echo "CHANGED: openbot $have -> $target (OpenBot was stopped: standby, not started)"
+  exit 0
 fi
 systemctl start openbot.service
 

@@ -1,0 +1,148 @@
+---
+# Cold standby (defaults/main.yml, files/openbot-standby). Off: every standby file is removed.
+
+- name: Check the standby variables
+  ansible.builtin.assert:
+    that:
+      - openbot_standby_peer is match('^[a-z0-9][a-z0-9.-]{0,62}$')
+      - openbot_standby_peer != ansible_facts.hostname
+      - openbot_standby_interval | int >= 300
+    fail_msg: "Set openbot_standby_peer (the ssh alias of the other workstation) for this host"
+  when: openbot_standby | bool
+
+- name: Install openbot-standby
+  ansible.builtin.copy:
+    src: openbot-standby
+    dest: /usr/local/sbin/openbot-standby
+    owner: root
+    group: root
+    mode: '0755'
+  when: openbot_standby | bool
+
+- name: Write the standby configuration
+  ansible.builtin.copy:
+    dest: /etc/openbot/standby.json
+    content: "{{ {'user': openbot_service_user, 'peer': openbot_standby_peer, 'interval': openbot_standby_interval | int,
+      'max_age': openbot_standby_max_age | int, 'lease_config': openbot_standby_lease_config,
+      'backup_dir': openbot_backup_dir, 'backup_keep': openbot_backup_keep | int} | to_nice_json(indent=2) }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+  when: openbot_standby | bool
+
+# The lease hook (`workstation-lease release`, run by the user) stops OpenBot and sends the final copy
+- name: Let the service user run the standby commands
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/openbot-standby
+    content: |
+      # Managed by Ansible (role openbot, tasks/standby.yml)
+      {{ openbot_service_user }} ALL=(root) NOPASSWD: /usr/local/sbin/openbot-standby stop, /usr/local/sbin/openbot-standby status, /usr/local/sbin/openbot-standby promote
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/sbin/visudo -cf %s
+  when: openbot_standby | bool
+
+- name: Gate openbot.service on the lease
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/openbot.service.d/standby.conf
+    content: |
+      # Managed by Ansible (role openbot, tasks/standby.yml): OpenBot starts on the lease holder only (cached
+      # lease state, no network); openbot-standby starts it there
+      [Service]
+      ExecCondition=/usr/bin/python3 -I /usr/local/libexec/workstation-lease --config {{ openbot_standby_lease_config }} check
+    owner: root
+    group: root
+    mode: '0644'
+  register: openbot_standby_gate
+  when: openbot_standby | bool
+
+- name: Install the standby units
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    content: "{{ item.content }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - name: openbot-standby.service
+      content: |
+        # Managed by Ansible (role openbot, tasks/standby.yml)
+        [Unit]
+        Description=OpenBot cold standby: start, stop and copy OpenBot as the workstation lease says
+        Wants=network-online.target
+        After=network-online.target openbot.service
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/openbot-standby reconcile
+        TimeoutStartSec=40min
+    - name: openbot-standby.timer
+      content: |
+        # Managed by Ansible (role openbot, tasks/standby.yml)
+        [Unit]
+        Description=OpenBot cold standby tick
+
+        [Timer]
+        OnBootSec=3min
+        OnUnitActiveSec=2min
+        AccuracySec=15s
+
+        [Install]
+        WantedBy=timers.target
+    # after a resume: a laptop that slept through a hand-over stops its OpenBot at once
+    - name: openbot-standby-resume.service
+      content: |
+        # Managed by Ansible (role openbot, tasks/standby.yml)
+        [Unit]
+        Description=OpenBot cold standby check after a resume
+        After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/openbot-standby reconcile
+
+        [Install]
+        WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbot_standby_units
+  when: openbot_standby | bool
+
+- name: Remove the standby files where the standby is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/openbot-standby.timer
+    - /etc/systemd/system/openbot-standby.service
+    - /etc/systemd/system/openbot-standby-resume.service
+    - /etc/systemd/system/timers.target.wants/openbot-standby.timer
+    - /etc/systemd/system/suspend.target.wants/openbot-standby-resume.service
+    - /etc/systemd/system/hibernate.target.wants/openbot-standby-resume.service
+    - /etc/systemd/system/hybrid-sleep.target.wants/openbot-standby-resume.service
+    - /etc/systemd/system/suspend-then-hibernate.target.wants/openbot-standby-resume.service
+    - /etc/systemd/system/openbot.service.d/standby.conf
+    - /etc/sudoers.d/openbot-standby
+    - /etc/openbot/standby.json
+    - /usr/local/sbin/openbot-standby
+  register: openbot_standby_removed
+  when: not openbot_standby | bool
+
+# A daemon reload only: the gate matters at the next start, so a running OpenBot keeps running
+- name: Reload systemd after standby unit changes
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - not ansible_check_mode
+    - (openbot_standby_gate is changed) or (openbot_standby_units is changed) or (openbot_standby_removed is changed)
+
+- name: Enable the standby timer and the resume check
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: "{{ 'started' if item.endswith('.timer') else omit }}"
+  loop: [openbot-standby.timer, openbot-standby-resume.service]
+  when:
+    - openbot_standby | bool
+    - not ansible_check_mode

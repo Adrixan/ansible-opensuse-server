@@ -1,0 +1,395 @@
+#!/usr/bin/python3 -I
+# Managed by Ansible (role openbot), changes are overwritten.
+"""OpenBot cold standby between two workstations (Peter, 2026-12-16: "Cold clone").
+
+OpenBot runs on the holder of the workstation lease only (workstation-lease, role ai_workstation). The holder
+copies its OpenBot data every `interval` seconds to the peer's staging folder
+(~/.local/state/openbot-standby/in); the peer keeps OpenBot stopped. When the lease moves (automatic takeover
+after expiry plus grace, or `rc lease take`), the new holder applies the newest staged copy and starts
+OpenBot; a host that lost the lease stops OpenBot and sends a final copy. Up to one interval of work can be
+lost on a crash. The keyring and its password travel with the data (they hold the key of the encrypted
+data), so the peer must be a disk-encrypted machine of the same user.
+
+Commands (root):
+  reconcile   timer tick: start, stop and copy as the lease says (openbot-standby.timer)
+  stop        stop OpenBot here and send a final copy (lease hook before a release); 0 when nothing runs
+  promote     like reconcile, but start even with a staged copy older than max_age (only on the holder)
+  status      print the state as JSON
+Pause: a file /etc/openbot/standby.pause makes reconcile do nothing (manual maintenance).
+
+Safety: a copy is applied only when it is newer than the last moment this host ran OpenBot (live_at). When
+this host ran past the point the incoming copy started from (its `base`), the local data is archived to the
+backup folder first, so neither side's work is ever overwritten without a copy. The previous keyring backup
+/srv/openbot-keyring is deleted on apply (upstream: before putting another server's data on a machine).
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+CONFIG = Path("/etc/openbot/standby.json")
+STATE = Path("/var/lib/openbot-standby/state.json")
+PAUSE = Path("/etc/openbot/standby.pause")
+LOCK = Path("/run/openbot-standby.lock")
+MAINT_LOCK = Path("/run/openbot-maintenance.lock")  # openbot-update holds it for a whole update
+KEYRINGS = Path("/srv/openbot-hosted/keyrings")
+KEYRING_BACKUP = Path("/srv/openbot-keyring")
+INSTALL = Path("/opt/OpenBot/app")
+LEASE = "/usr/local/libexec/workstation-lease"
+UNIT = "openbot.service"
+PEER_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
+USER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_-]*$")
+VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15"]
+
+# Electron caches, crash dumps, logs, the single-instance lock, the provider runtimes (installed per machine)
+# and the live databases (sent as consistent snapshots instead). Excluded paths at the target are also kept,
+# so an apply never deletes local caches or runtimes.
+CONFIG_EXCLUDES = [
+    "Cache/", "Code Cache/", "GPUCache/", "GrShaderCache/", "ShaderCache/", "DawnCache/",
+    "DawnGraphiteCache/", "DawnWebGPUCache/", "GraphiteDawnCache/", "GPUPersistentCache/",
+    "component_crx_cache/", "extensions_crx_cache/", "Crashpad/", "/logs/", "Singleton*",
+    "/provider-runtimes/", "/openbot.db", "/openbot.db-wal", "/openbot.db-shm", "/openbot-run-marker-v1.json",
+    "/automation/",
+]
+WORK_EXCLUDES = ["/Shared/Data/agent-data.db", "/Shared/Data/agent-data.db-wal", "/Shared/Data/agent-data.db-shm"]
+
+
+class StandbyError(Exception):
+    pass
+
+
+@dataclass
+class Config:
+    user: str
+    peer: str
+    interval: int
+    max_age: int
+    lease_config: str
+    backup_dir: str
+    backup_keep: int
+
+    @classmethod
+    def load(cls) -> Config:
+        raw = json.loads(CONFIG.read_text())
+        cfg = cls(
+            user=raw["user"], peer=raw["peer"], interval=raw.get("interval", 900), max_age=raw.get("max_age", 21600),
+            lease_config=raw["lease_config"], backup_dir=raw.get("backup_dir", "/var/backups/openbot"),
+            backup_keep=raw.get("backup_keep", 3),
+        )
+        if not USER_RE.match(cfg.user) or cfg.user == "root":
+            raise ValueError("invalid user")
+        if not PEER_RE.match(cfg.peer):
+            raise ValueError("invalid peer")
+        for name in ("interval", "max_age", "backup_keep"):
+            v = getattr(cfg, name)
+            if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if not cfg.lease_config.startswith("/") or not cfg.backup_dir.startswith("/"):
+            raise ValueError("paths must be absolute")
+        return cfg
+
+
+class Standby:
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        pw = pwd.getpwnam(cfg.user)
+        self.uid, self.gid, self.home = pw.pw_uid, pw.pw_gid, Path(pw.pw_dir)
+        self.data = self.home / ".config" / "OpenBot"
+        self.hosted = self.home / ".config" / "openbot-hosted"
+        self.work = self.home / "OpenBot"
+        self.stage = self.home / ".local" / "state" / "openbot-standby"
+        self.state = self._load_state()
+
+    # --- helpers -----------------------------------------------------------------------------------
+    def _load_state(self) -> dict:
+        try:
+            st = json.loads(STATE.read_text())
+            return st if isinstance(st, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_state(self) -> None:
+        STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, indent=2, sort_keys=True) + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, STATE)
+
+    def _as_user(self, argv: list[str], timeout: int = 1800, stdin: str | None = None) -> subprocess.CompletedProcess:
+        env = {"HOME": str(self.home), "USER": self.cfg.user, "LOGNAME": self.cfg.user, "LANG": "C.UTF-8",
+               "PATH": "/usr/local/bin:/usr/bin:/bin"}
+        # setpriv, not runuser: no PAM session (and no journal lines) for every helper call
+        return subprocess.run(["setpriv", f"--reuid={self.uid}", f"--regid={self.gid}", "--init-groups", "--",
+                               "env", "-i", *[f"{k}={v}" for k, v in env.items()], *argv],
+                              input=stdin, capture_output=True, text=True, timeout=timeout, cwd="/")
+
+    def _user_ok(self, argv: list[str], what: str, timeout: int = 1800, stdin: str | None = None) -> None:
+        p = self._as_user(argv, timeout, stdin)
+        if p.returncode != 0:
+            raise StandbyError(f"{what} failed ({p.returncode}): {(p.stderr or p.stdout).strip()[-400:]}")
+
+    def holder(self) -> bool | None:
+        """True or False from the lease cache; None when that cannot be told (then nothing changes)."""
+        if not Path(self.cfg.lease_config).is_file():
+            return None  # `check` is open on an unconfigured host: never trust that here
+        p = self._as_user(["/usr/bin/python3", "-I", LEASE, "--config", self.cfg.lease_config, "check"], timeout=60)
+        return {0: True, 1: False}.get(p.returncode)
+
+    @staticmethod
+    def active_state() -> str:
+        p = subprocess.run(["systemctl", "show", "-p", "ActiveState", "--value", UNIT], capture_output=True, text=True)
+        return p.stdout.strip() or "unknown"
+
+    @staticmethod
+    def installed_version() -> str:
+        for entry in INSTALL.glob("*.desktop"):
+            for line in entry.read_text(errors="replace").splitlines():
+                if line.startswith("X-AppImage-Version="):
+                    return line.split("=", 1)[1].strip()
+        return ""
+
+    @staticmethod
+    def _vkey(v: str) -> tuple[int, ...]:
+        return tuple(int(x) for x in v.split(".")) if VERSION_RE.match(v) else (0,)
+
+    def _stop_unit(self) -> None:
+        subprocess.run(["systemctl", "stop", UNIT], check=True, timeout=300)
+        self.state["live_at"] = int(time.time())
+        self._save_state()
+
+    # --- copy to the peer --------------------------------------------------------------------------
+    def push(self, final: bool) -> None:
+        """Send a consistent copy of the OpenBot data to the peer's staging folder (meta.json written last)."""
+        out = self.stage / "out"
+        self._user_ok(["install", "-d", "-m", "0700", str(self.stage), str(out)], "mkdir out")
+        snapshots = {"openbot.db": self.data / "openbot.db",
+                     "agent-data.db": self.work / "Shared" / "Data" / "agent-data.db"}
+        for name, src in snapshots.items():
+            dst = out / name
+            self._user_ok(["rm", "-f", str(dst)], "rm old snapshot")
+            if src.exists():
+                self._user_ok(["sqlite3", str(src), ".timeout 30000", f".backup '{dst}'"], f"snapshot of {name}", 600)
+        peer = self.cfg.peer
+        remote = ".local/state/openbot-standby/in"
+        self._user_ok([*SSH, peer, f"rm -f {remote}/meta.json && install -d -m 0700 {remote.rsplit('/', 1)[0]} {remote}"], "prepare the peer", 120)
+        rsync = ["rsync", "-a", "--delete", "--delete-excluded", "--partial", "-e", " ".join(SSH)]
+        trees: list[tuple[Path, str, list[str]]] = [
+            (self.data, "config", CONFIG_EXCLUDES),
+            (self.hosted, "hosted", []),
+            (KEYRINGS, "keyrings", []),
+            (self.work, "work", WORK_EXCLUDES),
+        ]
+        for src, dst, excludes in trees:
+            if not src.is_dir():
+                raise StandbyError(f"{src} is missing")
+            self._user_ok([*rsync, *[f"--exclude={e}" for e in excludes], f"{src}/", f"{peer}:{remote}/{dst}/"],
+                          f"copy of {dst}")
+        for name in snapshots:
+            if (out / name).exists():
+                self._user_ok([*rsync, str(out / name), f"{peer}:{remote}/{name}"], f"copy of {name}")
+        meta = {"source": os.uname().nodename, "taken_at": int(time.time()), "final": final,
+                "version": self.installed_version(), "base": int(self.state.get("base", 0)),
+                "dbs": sorted(n for n in snapshots if (out / n).exists())}
+        self._user_ok([*SSH, peer, f"cat > {remote}/meta.json.tmp && mv {remote}/meta.json.tmp {remote}/meta.json"],
+                      "write meta.json", 120, json.dumps(meta))
+        self.state.update({"last_push": meta["taken_at"], "push_pending": False, "last_push_error": ""})
+        self._save_state()
+        print(f"pushed {'final ' if final else ''}copy to {peer}")
+
+    def _push_logged(self, final: bool) -> bool:
+        try:
+            self.push(final)
+            return True
+        except (StandbyError, subprocess.SubprocessError, OSError) as e:
+            self.state.update({"push_pending": final or bool(self.state.get("push_pending")),
+                               "last_push_error": f"{int(time.time())}: {e}"[:600]})
+            self._save_state()
+            print(f"push to {self.cfg.peer} failed: {e}", file=sys.stderr)
+            return False
+
+    # --- apply a staged copy -----------------------------------------------------------------------
+    def staged_meta(self) -> dict | None:
+        try:
+            meta = json.loads((self.stage / "in" / "meta.json").read_text())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(meta, dict) or not isinstance(meta.get("taken_at"), int):
+            return None
+        return meta
+
+    def _archive_local(self, reason: str) -> None:
+        backups = Path(self.cfg.backup_dir)
+        backups.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = backups / f"openbot-standby-{reason}-{stamp}.tar.zst"
+        paths = [str(p).lstrip("/") for p in (self.data, self.hosted, KEYRINGS.parent, self.work) if p.exists()]
+        rel = str(self.data).lstrip("/")
+        excludes = [f"--exclude={rel}/provider-runtimes", f"--exclude={rel}/Crashpad", f"--exclude={rel}/logs",
+                    "--exclude=Cache", "--exclude=Code Cache", "--exclude=GPUCache"]
+        subprocess.run(["tar", "--zstd", "-C", "/", *excludes, "-cpf", f"{target}.partial", *paths],
+                       check=True, capture_output=True, timeout=1800)
+        os.replace(f"{target}.partial", target)
+        old = sorted(backups.glob("openbot-standby-*.tar.zst"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in old[self.cfg.backup_keep:]:
+            p.unlink(missing_ok=True)
+        print(f"archived the local OpenBot data to {target}")
+
+    def apply(self, meta: dict) -> None:
+        if self.active_state() not in ("inactive", "failed"):
+            raise StandbyError("OpenBot is not stopped")
+        have, want = self.installed_version(), str(meta.get("version", ""))
+        if self._vkey(have) < self._vkey(want):
+            print(f"staged copy is from OpenBot {want}, installed {have}: updating first")
+            # this run holds the maintenance lock already
+            subprocess.run(["/usr/local/sbin/openbot-update"], timeout=3600,
+                           env={**os.environ, "OPENBOT_MAINTENANCE_LOCKED": "1"})
+            have = self.installed_version()
+            if self._vkey(have) < self._vkey(want):
+                raise StandbyError(f"staged copy needs OpenBot {want}, installed {have}; update by hand")
+        live_at = int(self.state.get("live_at", 0))
+        if live_at and self.data.exists() and live_at > int(meta.get("base", 0)):
+            self._archive_local("diverged")  # this host ran past the point the copy started from
+        inp = self.stage / "in"
+        rsync = ["rsync", "-a", "--delete"]
+        self.work.mkdir(exist_ok=True)
+        os.chown(self.work, self.uid, self.gid)
+        if not KEYRINGS.exists():
+            KEYRINGS.mkdir(mode=0o700, parents=True)
+            for p in (KEYRINGS.parent, KEYRINGS):
+                os.chown(p, self.uid, self.gid)
+                os.chmod(p, 0o700)
+        for src, dst, excludes in ((inp / "config", self.data, CONFIG_EXCLUDES), (inp / "hosted", self.hosted, []),
+                                   (inp / "keyrings", KEYRINGS, []), (inp / "work", self.work, WORK_EXCLUDES)):
+            if not src.is_dir():
+                raise StandbyError(f"staged {src.name} is missing")
+            self._user_ok(["mkdir", "-p", "-m", "0700", str(dst)], f"mkdir {dst}")
+            self._user_ok([*rsync, *[f"--exclude={e}" for e in excludes], f"{src}/", f"{dst}/"], f"apply {src.name}")
+        targets = {"openbot.db": self.data / "openbot.db", "agent-data.db": self.work / "Shared" / "Data" / "agent-data.db"}
+        for name in meta.get("dbs", []):
+            if name not in targets:
+                continue
+            dst = targets[name]
+            tmp = dst.with_name(f".{dst.name}.standby")
+            self._user_ok(["mkdir", "-p", str(dst.parent)], "mkdir db folder")
+            self._user_ok(["cp", "--", str(inp / name), str(tmp)], f"stage {name}")
+            self._user_ok(["rm", "-f", "--", f"{dst}-wal", f"{dst}-shm"], f"drop the old WAL of {name}")
+            self._user_ok(["mv", "-f", "--", str(tmp), str(dst)], f"install {name}")
+        subprocess.run(["rm", "-rf", "--", str(KEYRING_BACKUP)], check=True)
+        self.state.update({"live_at": meta["taken_at"], "base": meta["taken_at"], "applied": meta,
+                           "applied_at": int(time.time())})
+        self._save_state()
+        print(f"applied the copy of {meta.get('source')} taken at {meta['taken_at']}")
+
+    def has_data(self) -> bool:
+        return (self.data / "openbot.db").exists() and (self.hosted / "keyring-password").exists()
+
+    # --- commands ----------------------------------------------------------------------------------
+    def reconcile(self, allow_stale: bool = False) -> int:
+        holder, state = self.holder(), self.active_state()
+        if holder is None:
+            print("the lease state is unknown (config or lease tool missing): nothing changed", file=sys.stderr)
+            return 1
+        now = int(time.time())
+        running = state in ("active", "activating", "reloading")
+        if holder and running:
+            self.state["live_at"] = now
+            self._save_state()
+            if now - int(self.state.get("last_push", 0)) >= self.cfg.interval:
+                self._push_logged(final=False)
+            return 0
+        if holder:
+            if state == "failed" and not allow_stale:
+                print("OpenBot failed here; leaving it for a human (systemctl status openbot)", file=sys.stderr)
+                return 1
+            meta = self.staged_meta()
+            if meta and meta["taken_at"] > int(self.state.get("live_at", 0)):
+                age = now - meta["taken_at"]
+                if age > self.cfg.max_age and not allow_stale:
+                    print(f"staged copy is {age // 60} min old (max {self.cfg.max_age // 60}): not started; "
+                          "openbot-standby promote starts it anyway", file=sys.stderr)
+                    return 1
+                self.apply(meta)
+            if not self.has_data():
+                print("this host holds the lease but has no OpenBot data yet: not started", file=sys.stderr)
+                return 1
+            subprocess.run(["systemctl", "start", UNIT], check=True, timeout=600)
+            self.state["live_at"] = int(time.time())
+            self._save_state()
+            print("started OpenBot (lease holder)")
+            return 0
+        if running:
+            self._stop_unit()
+            print("stopped OpenBot (the lease is elsewhere)")
+            return 0 if self._push_logged(final=True) else 1
+        if self.state.get("push_pending"):
+            return 0 if self._push_logged(final=True) else 1
+        return 0
+
+    def stop(self) -> int:
+        if self.active_state() in ("active", "activating", "reloading", "deactivating"):
+            self._stop_unit()
+            print("stopped OpenBot for the release")
+            return 0 if self._push_logged(final=True) else 1
+        if self.state.get("push_pending"):
+            return 0 if self._push_logged(final=True) else 1
+        return 0
+
+    def status(self) -> int:
+        print(json.dumps({"holder": self.holder(), "openbot": self.active_state(), "peer": self.cfg.peer,
+                          "paused": PAUSE.exists(), "staged": self.staged_meta(), "state": self.state},
+                         indent=2, sort_keys=True))
+        return 0
+
+
+def _lock(path: Path, blocking: bool) -> int | None:
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 1 or argv[0] not in ("reconcile", "stop", "promote", "status"):
+        print(__doc__, file=sys.stderr)
+        return 64
+    if os.geteuid() != 0:
+        print("openbot-standby: run as root", file=sys.stderr)
+        return 1
+    cmd = argv[0]
+    try:
+        sb = Standby(Config.load())
+        if cmd == "status":
+            return sb.status()
+        if cmd in ("reconcile", "promote") and PAUSE.exists():
+            print(f"paused ({PAUSE} exists)")
+            return 0
+        # stop (the lease hook) waits for a running tick; the timer skips a busy tick
+        if _lock(LOCK, blocking=cmd != "reconcile") is None:
+            print("another openbot-standby run is busy; skipped")
+            return 0
+        if _lock(MAINT_LOCK, blocking=False) is None:
+            print("openbot-update is running; skipped", file=sys.stderr)
+            return 0 if cmd == "reconcile" else 75
+        sb.state = sb._load_state()
+        if cmd == "stop":
+            return sb.stop()
+        return sb.reconcile(allow_stale=cmd == "promote")
+    except (StandbyError, ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
+        print(f"openbot-standby: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

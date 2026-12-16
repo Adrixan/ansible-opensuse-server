@@ -12,6 +12,7 @@
       - ai_workstation_lease_host is match('^[a-z0-9][a-z0-9-]{0,62}$')
       - ai_workstation_lease_gated_user_units | select('match', '^[A-Za-z0-9@_.:-]+\.service$') | list | length == ai_workstation_lease_gated_user_units | length
       - ai_workstation_lease_gated_system_units | select('match', '^[A-Za-z0-9@_.:-]+\.service$') | list | length == ai_workstation_lease_gated_system_units | length
+      - ai_workstation_lease_hook | length == 0 or ai_workstation_lease_hook[0] is match('^/')
     fail_msg: "Set ai_workstation_lease_remote (git@github.com:<owner>/<repo>.git) and ai_workstation_lease_host for this host"
   when: ai_workstation_lease | bool
 
