@@ -987,3 +987,8 @@
 - Merged feat/workstation-cli-parity (a164444): `cli_tools` installs `cli_packages` (ShellCheck, mdbtools, oath-toolkit, PHP 8 CLI with the extension set, Composer); `ai_workstation_packages` adds nodejs26/npm26 ahead of nodejs-default (drop both once the default reaches 26). Applied on the standby workstation with docker, cli_tools, python_environment, office_suite, ai_workstation; third run changed=0. The primary workstation already had these packages by hand.
 - Note: the `cli_tools` tintin clone into /tmp reports changed whenever upstream moves; the build step is guarded by `creates`, so it never rebuilds on update.
 - 2026-11-10 later: the standby workstation's local `hosts` no longer excludes PTSD and ptsd-grader from code-sync (owner: available without automation). Gap seen: `mcp-shared` skips a server whose `requires_path` appears after the proxy started, and the role does not restart it then (restart by hand). `Ensure memory MCP knowledge graph directory exists` reported changed once on the standby workstation (directory group drifted from `users`).
+
+## 2026-12-16: android_build NDK and android-37.2 (OpenBot Infra & Ops, request from Code for chat-multiposter)
+- Planner: `<prefix>;*` package families (newest stable `ndk;<version>`), `<preview>` revisions skipped everywhere, spaced `Pkg.Revision = x` parsed; tests extended. Defaults gained `ndk;*` and `platforms;android-37.2`. Merged bfe2573.
+- schulpc: applied, `ndk/30.0.16248370` installed, second run changed=0; the nightly picks up new NDKs.
+- Open: xps13 was asleep; run `ansible-playbook main.yml -e enable_android_build=true` there when it is awake (on demand only, no nightly there). Old NDK versions are never pruned (about 2.3 GB each).
