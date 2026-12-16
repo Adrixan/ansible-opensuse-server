@@ -19,18 +19,25 @@ android_build_lock_files:
 # Eclipse Temurin feature release (Adoptium API; newest GA build past the cooldown)
 android_build_jdk_feature: 21
 
-# sdkmanager packages; each one follows its newest stable revision past the cooldown.
+# sdkmanager packages; each one follows its newest stable revision past the cooldown. `<prefix>;*`
+# follows a family whose versions are separate paths (newest stable `ndk;<version>`, release
+# candidates skipped); older versions stay installed for projects that pin `ndkVersion`.
 android_build_sdk_packages:
   - platform-tools
   - platforms;android-36
   # compileSdk 37 for current AndroidX (Compose BOM 2026.08+, lifecycle 2.11, core-ktx 1.19 need
   # minCompileSdk 37; 2026-11-15); targetSdk stays 36 in the apps, android-36 stays for them
   - platforms;android-37.0
+  # Compose BOM 2026.12 (compose-ui 1.13) needs compileSdk 37.1 or later (chat-multiposter, 2026-12-16);
+  # exact path, so the -beta and -ext entries never match; 37.0 and 36 stay for the existing apps
+  - platforms;android-37.2
   - build-tools;36.0.0
   - build-tools;36.1.0
   - build-tools;37.0.0
   - emulator
   - system-images;android-36;google_apis;x86_64
+  # NDK for gomobile-bound Go libraries (chat-multiposter, 2026-12-16)
+  - ndk;*
 
 # Peter accepted the Android SDK licences for these builds on 2026-11-07; false stops before any
 # sdkmanager install that would need a new acceptance.

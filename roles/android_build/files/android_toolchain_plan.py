@@ -14,6 +14,10 @@ installs. Writes nothing.
 - SDK packages: newest stable-channel revision in the Google repository XML (system images in the
   sys-img XML of their tag); cooldown from the archive's Last-Modified header. sdkmanager installs
   them and checks the SHA-1 from the same XML (Google publishes no SHA-256 for these archives).
+  A family entry `<prefix>;*` (e.g. `ndk;*`, whose versions are separate paths `ndk;<version>`)
+  resolves to the path of the newest stable revision under that prefix; older versions stay installed.
+- Pre-releases are skipped everywhere: Google lists NDK release candidates on the stable channel and
+  marks them only with `<preview>` in the revision.
 """
 from __future__ import annotations
 
@@ -146,6 +150,10 @@ def stable_channel(root: ET.Element) -> str:
     return "channel-0"
 
 
+def is_preview(pkg: ET.Element) -> bool:
+    return pkg.find("revision/preview") is not None
+
+
 def linux_archive(pkg: ET.Element) -> dict[str, str] | None:
     for arch in pkg.iter("archive"):
         host_os = arch.findtext("host-os")
@@ -160,11 +168,16 @@ def linux_archive(pkg: ET.Element) -> dict[str, str] | None:
     return None
 
 
-def latest_stable(root: ET.Element, path: str) -> tuple[Revision, dict[str, str]] | None:
+FAMILY_SUFFIX = ";*"
+
+
+def latest_stable_match(root: ET.Element, match: Callable[[str], bool]) -> tuple[str, Revision, dict[str, str]] | None:
+    """(path, revision, archive) of the newest stable, non-preview Linux x64 package whose path matches."""
     channel = stable_channel(root)
-    best: tuple[Revision, dict[str, str]] | None = None
+    best: tuple[str, Revision, dict[str, str]] | None = None
     for pkg in root.findall("remotePackage"):
-        if pkg.get("path") != path:
+        path = pkg.get("path") or ""
+        if not match(path) or is_preview(pkg):
             continue
         ref = pkg.find("channelRef")
         if ref is not None and ref.get("ref") != channel:
@@ -173,9 +186,23 @@ def latest_stable(root: ET.Element, path: str) -> tuple[Revision, dict[str, str]
         if archive is None:
             continue
         rev = revision_of(pkg)
-        if best is None or rev > best[0]:
-            best = (rev, archive)
+        if best is None or rev > best[1]:
+            best = (path, rev, archive)
     return best
+
+
+def latest_stable(root: ET.Element, path: str) -> tuple[Revision, dict[str, str]] | None:
+    found = latest_stable_match(root, lambda p: p == path)
+    return (found[1], found[2]) if found else None
+
+
+def family_matcher(entry: str) -> Callable[[str], bool]:
+    """`ndk;*` matches `ndk;30.0.16248370`, never `ndk-bundle` or a non-numeric suffix."""
+    prefix = entry[: -len(FAMILY_SUFFIX)]
+    if not re.fullmatch(r"[a-z][a-z0-9-]*(;[a-z0-9.-]+)*", prefix):
+        raise PlanError(f"unexpected package family {entry!r}")
+    pattern = re.compile(re.escape(prefix) + r";\d+(\.\d+)*")
+    return lambda p: pattern.fullmatch(p) is not None
 
 
 def installed_sdk_revision(sdk: Path, path: str) -> Revision | None:
@@ -188,8 +215,9 @@ def installed_sdk_revision(sdk: Path, path: str) -> Revision | None:
     props = pkg_dir / "source.properties"
     if props.exists():
         for line in props.read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith("Pkg.Revision="):
-                return parse_revision_text(line.split("=", 1)[1])
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "Pkg.Revision":  # the NDK writes "Pkg.Revision = 30.0.x"
+                return parse_revision_text(value)
     return None
 
 
@@ -210,15 +238,18 @@ def plan_sdk(packages: list[str], sdk: Path, repo_base: str, schema: str, now: f
         return xml_cache[url]
 
     install, current, deferred = [], [], []
-    for path in packages:
-        if path.startswith("system-images;"):
-            xml_url = sysimg_xml_url(path, repo_base, schema)
+    for entry in packages:
+        if entry.startswith("system-images;"):
+            if entry.endswith(FAMILY_SUFFIX):
+                raise PlanError(f"system image families are not supported: {entry!r}")
+            xml_url = sysimg_xml_url(entry, repo_base, schema)
         else:
             xml_url = f"{repo_base}repository2-{schema}.xml"
-        found = latest_stable(root_for(xml_url), path)
+        match = family_matcher(entry) if entry.endswith(FAMILY_SUFFIX) else (lambda p, e=entry: p == e)
+        found = latest_stable_match(root_for(xml_url), match)
         if found is None:
-            raise PlanError(f"package {path} has no stable Linux x64 archive in {xml_url}")
-        rev, archive = found
+            raise PlanError(f"package {entry} has no stable Linux x64 archive in {xml_url}")
+        path, rev, archive = found
         have = installed_sdk_revision(sdk, path)
         if have is not None and have >= rev:
             current.append({"path": path, "revision": fmt_rev(have)})
@@ -257,7 +288,7 @@ def plan_cmdline_tools(sdk: Path, repo_base: str, schema: str, now: float, coold
     channel = stable_channel(repo)
     match: tuple[Revision, dict[str, str]] | None = None
     for pkg in repo.findall("remotePackage"):
-        if not re.fullmatch(r"cmdline-tools;\d+(\.\d+)*", pkg.get("path") or ""):
+        if not re.fullmatch(r"cmdline-tools;\d+(\.\d+)*", pkg.get("path") or "") or is_preview(pkg):
             continue
         ref = pkg.find("channelRef")
         if ref is not None and ref.get("ref") != channel:
