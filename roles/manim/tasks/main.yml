@@ -1,0 +1,190 @@
+---
+# Manim CE with LaTeX, brand fonts and the explainer-video extras in one uv tool (see defaults/main.yml).
+# Updates: `uv tool upgrade --all` in this run and in the nightly uv post hook; zypper packages via system_update.
+
+- name: Install the Manim build, video and font packages
+  community.general.zypper:
+    name: "{{ manim_build_packages + manim_font_packages }}"
+    state: present
+  become: true
+
+- name: Check for an ffmpeg binary
+  ansible.builtin.stat:
+    path: /usr/bin/ffmpeg
+  register: manim_ffmpeg
+
+- name: Install ffmpeg where none exists
+  community.general.zypper:
+    name: "{{ manim_ffmpeg_package }}"
+    state: present
+  become: true
+  when: not manim_ffmpeg.stat.exists
+
+- name: Install LaTeX for Tex and MathTex
+  community.general.zypper:
+    name: "{{ manim_tex_packages }}"
+    state: present
+  become: true
+
+- name: Create the Space Grotesk font directory
+  ansible.builtin.file:
+    path: "{{ manim_font_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  become: true
+
+- name: Create a download directory for the Space Grotesk archive
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: space-grotesk
+  register: manim_font_tmp
+  changed_when: false
+  check_mode: false
+
+- name: Download Space Grotesk (sha256 checked)
+  ansible.builtin.get_url:
+    url: "{{ manim_space_grotesk_url }}"
+    dest: "{{ manim_font_tmp.path }}/space-grotesk.zip"
+    checksum: "sha256:{{ manim_space_grotesk_sha256 }}"
+    mode: '0644'
+  changed_when: false
+  check_mode: false
+
+- name: Unpack the Space Grotesk archive
+  ansible.builtin.unarchive:
+    src: "{{ manim_font_tmp.path }}/space-grotesk.zip"
+    dest: "{{ manim_font_tmp.path }}"
+    remote_src: true
+  changed_when: false
+  check_mode: false
+
+- name: Install the static Space Grotesk faces
+  ansible.builtin.copy:
+    src: "{{ manim_font_tmp.path }}/SpaceGrotesk-2.0.0/ttf/static/SpaceGrotesk-{{ item }}.ttf"
+    dest: "{{ manim_font_dir }}/SpaceGrotesk-{{ item }}.ttf"
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [Light, Regular, Medium, Bold]
+  become: true
+  register: manim_font_unpack
+  when: not ansible_check_mode
+
+- name: Remove the Space Grotesk download directory
+  ansible.builtin.file:
+    path: "{{ manim_font_tmp.path }}"
+    state: absent
+  changed_when: false
+  check_mode: false
+
+- name: Refresh the font cache
+  ansible.builtin.command:
+    argv: [fc-cache, -f]
+  become: true
+  when: manim_font_unpack is changed
+  changed_when: true
+
+- name: List installed uv tools
+  ansible.builtin.command:
+    argv: [uv, tool, list]
+  become: true
+  become_user: "{{ manim_user }}"
+  register: manim_uv_list
+  changed_when: false
+  check_mode: false
+
+# A changed extras list needs a reinstall: compare it with the receipt uv keeps for the tool
+- name: Read the manim uv tool receipt
+  ansible.builtin.slurp:
+    src: "{{ manim_uv_tool_dir }}/uv-receipt.toml"
+  register: manim_uv_receipt
+  failed_when: false
+  check_mode: false
+
+- name: Install Manim CE with the explainer extras as a uv tool
+  ansible.builtin.command:
+    argv: >-
+      {{ ['uv', 'tool', 'install', '--force', '--python', manim_uv_python, manim_uv_package]
+         + (manim_uv_with | map('regex_replace', '^', '--with=') | list)
+         + (manim_uv_executables_from | map('regex_replace', '^', '--with-executables-from=') | list) }}
+  become: true
+  become_user: "{{ manim_user }}"
+  vars:
+    manim_receipt_text: "{{ (manim_uv_receipt.content | default('') | b64decode) if manim_uv_receipt.content is defined else '' }}"
+    manim_receipt_names: "{{ manim_receipt_text | regex_findall('name = \"([^\"]+)\"') }}"
+    manim_missing_extras: "{{ manim_uv_with | map('regex_replace', '[<>=!~].*$', '') | difference(manim_receipt_names) }}"
+  when: >-
+    manim_uv_list.stdout is not search('(?m)^manim v')
+    or manim_missing_extras | length > 0
+  changed_when: true
+
+- name: Upgrade the manim uv tool to the latest releases
+  ansible.builtin.command:
+    argv: [uv, tool, upgrade, manim]
+  become: true
+  become_user: "{{ manim_user }}"
+  register: manim_uv_upgrade
+  changed_when: "'Updated' in (manim_uv_upgrade.stdout + manim_uv_upgrade.stderr)"
+  when: not ansible_check_mode
+
+- name: Check that both site-packages trees of the manim tool exist
+  ansible.builtin.stat:
+    path: "{{ manim_uv_tool_dir }}/{{ item }}/python{{ manim_uv_python }}/site-packages"
+  loop: [lib, lib64]
+  register: manim_site_packages
+  failed_when: not manim_site_packages.stat.isdir | default(false)
+  when: not ansible_check_mode
+
+- name: Audit the manim tool environment
+  ansible.builtin.command:
+    # openSUSE's Python splits the environment: pure packages in lib, compiled ones in lib64.
+    # pip-audit reports nothing for a missing path, so both are checked to exist first (stat below).
+    argv:
+      - uvx
+      - pip-audit
+      - --progress-spinner
+      - "off"
+      - --path
+      - "{{ manim_uv_tool_dir }}/lib/python{{ manim_uv_python }}/site-packages"
+      - --path
+      - "{{ manim_uv_tool_dir }}/lib64/python{{ manim_uv_python }}/site-packages"
+  become: true
+  become_user: "{{ manim_user }}"
+  register: manim_audit
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Create the smoke-test media directory
+  ansible.builtin.file:
+    path: "{{ manim_smoke_dir }}"
+    state: directory
+    owner: "{{ manim_user }}"
+    group: "{{ manim_user }}"
+    mode: '0700'
+  become: true
+  when: not ansible_check_mode
+
+- name: Copy the smoke-test scene
+  ansible.builtin.copy:
+    src: smoke_scene.py
+    dest: "{{ manim_smoke_dir }}/smoke_scene.py"
+    owner: "{{ manim_user }}"
+    group: "{{ manim_user }}"
+    mode: '0644'
+  become: true
+  when: not ansible_check_mode
+
+- name: Render the smoke-test scene (text, LaTeX, manim-dsa)
+  ansible.builtin.command:
+    argv: [manim, render, -ql, --disable_caching, --progress_bar, none, -v, WARNING,
+           --media_dir, "{{ manim_smoke_dir }}", "{{ manim_smoke_dir }}/smoke_scene.py", Smoke]
+    chdir: "{{ manim_smoke_dir }}"
+  become: true
+  become_user: "{{ manim_user }}"
+  environment:
+    PATH: "{{ manim_user_home }}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+  changed_when: false
+  when: not ansible_check_mode
