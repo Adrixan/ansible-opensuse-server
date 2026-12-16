@@ -2,7 +2,8 @@
 # OpenBot, native self-hosted server (see defaults/main.yml). Remove everything: `sudo openbot logout`,
 # `sudo systemctl disable --now openbot`, delete /etc/systemd/system/openbot.service{,.d}, /opt/OpenBot,
 # /usr/local/bin/openbot, /usr/local/sbin/openbot-{update,install-release}, /etc/topgrade/post.d/72-openbot,
-# /etc/systemd/system/openbot-tunnel-*.service, the standby files (tasks/standby.yml), /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
+# /etc/systemd/system/openbot-tunnel-*.service, /usr/local/bin/openbot-desktop,
+# /usr/share/applications/openbot.desktop (desktop app profile: ~/.config/OpenBot-desktop), the standby files (tasks/standby.yml), /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
 # is ~/.config/OpenBot, ~/.config/openbot-hosted, /srv/openbot-hosted and /srv/openbot-keyring (delete them
 # together or keep them together: the keyring holds the key of the data); backups in /var/backups/openbot.
 
@@ -203,6 +204,52 @@
     path: /etc/topgrade/post.d/72-openbot
     state: absent
   when: not openbot_post_hook | bool
+
+- name: Install the desktop app launcher (own profile, never the server's)
+  ansible.builtin.copy:
+    src: openbot-desktop
+    dest: /usr/local/bin/openbot-desktop
+    owner: root
+    group: root
+    mode: '0755'
+  when: openbot_desktop_client | bool
+
+# The app registers itself as the openbot:// handler under the name openbot.desktop (xdg-settings)
+- name: Add the desktop app to the application menu
+  ansible.builtin.copy:
+    dest: /usr/share/applications/openbot.desktop
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible (role openbot), changes are overwritten
+      [Desktop Entry]
+      Type=Application
+      Name=OpenBot
+      Comment=OpenBot desktop app (own profile; the server of this computer stays separate)
+      Exec=/usr/local/bin/openbot-desktop %U
+      Icon=/opt/OpenBot/app/openbot.png
+      Terminal=false
+      StartupWMClass=openbot
+      MimeType=x-scheme-handler/openbot;
+      Categories=Development;
+  register: openbot_desktop_entry
+  when: openbot_desktop_client | bool
+
+- name: Remove the desktop app launcher when it is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /usr/local/bin/openbot-desktop
+    - /usr/share/applications/openbot.desktop
+  register: openbot_desktop_removed
+  when: not openbot_desktop_client | bool
+
+- name: Refresh the desktop database (openbot:// links)
+  ansible.builtin.command: update-desktop-database /usr/share/applications
+  changed_when: true
+  when: openbot_desktop_entry is changed or openbot_desktop_removed is changed
 
 - name: Set up the cold standby
   ansible.builtin.import_tasks: standby.yml

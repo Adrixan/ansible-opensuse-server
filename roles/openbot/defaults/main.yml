@@ -105,3 +105,9 @@ openbot_standby_interval: 900
 # `sudo openbot-standby promote` starts it anyway
 openbot_standby_max_age: 21600
 openbot_standby_lease_config: "{{ openbot_service_home }}/.config/workstation-lease/config.json"
+
+# Desktop app on a workstation with a screen (Peter, 2026-12-16: xps13): /usr/local/bin/openbot-desktop and a menu
+# entry start the app with its own profile ~/.config/OpenBot-desktop, never the server's ~/.config/OpenBot, so it
+# is a client of the account's servers and cannot start a second copy of the agents or touch the standby data.
+# Starting /opt/OpenBot/app/openbot directly uses the server's folder: do not. Set it in the hosts file.
+openbot_desktop_client: false
