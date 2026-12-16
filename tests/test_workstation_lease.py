@@ -63,7 +63,7 @@ class LeaseTest(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def make(self, host: str, remote: str | None = None, **over) -> tuple[object, FakeRoles]:
+    def make(self, host: str, remote: str | None = None, hook_rc: int = 0, **over) -> tuple[object, FakeRoles]:
         cfg = wl.Config(
             remote=remote or str(self.remote),
             host=host,
@@ -71,7 +71,13 @@ class LeaseTest(unittest.TestCase):
             **over,
         )
         roles = FakeRoles()
-        return wl.Lease(cfg, clock=self.clock, roles=roles), roles
+        self.hook_calls: list[list[str]] = []
+
+        def runner(argv: list[str], timeout: int) -> int:
+            self.hook_calls.append(argv)
+            return hook_rc
+
+        return wl.Lease(cfg, clock=self.clock, roles=roles, hook_runner=runner), roles
 
     def remote_state(self) -> dict:
         out = subprocess.run(["git", "--git-dir", str(self.remote), "show", "lease:lease.json"],
@@ -243,6 +249,35 @@ class LeaseTest(unittest.TestCase):
         self.assertEqual(self.remote_state()["epoch"], 2)
         self.assertEqual(broles.started, ["greeter"])
 
+    def test_release_runs_the_stop_hook_first(self) -> None:
+        a, _ = self.make("schulpc", hook=["/usr/local/sbin/openbot-standby"])
+        a.acquire()
+        self.assertEqual(self.hook_calls, [])  # acquire and watch never call the hook
+        a.watch()
+        self.assertEqual(self.hook_calls, [])
+        self.assertTrue(a.release())
+        self.assertEqual(self.hook_calls, [["/usr/local/sbin/openbot-standby", "stop"]])
+        self.assertEqual(self.remote_state()["holder"], "")
+
+    def test_failed_stop_hook_keeps_the_lease(self) -> None:
+        a, _ = self.make("schulpc", hook=["/usr/local/sbin/openbot-standby"], hook_rc=1)
+        a.acquire()
+        with self.assertRaises(wl.HookError):
+            a.release()
+        self.assertEqual(self.remote_state()["holder"], "schulpc")
+        self.assertTrue(a.check())
+
+    def test_release_by_a_non_holder_skips_the_hook(self) -> None:
+        a, _ = self.make("schulpc")
+        b, _ = self.make("xps", hook=["/usr/local/sbin/openbot-standby"])
+        a.acquire()
+        self.assertFalse(b.release())
+        self.assertEqual(self.hook_calls, [])
+
+    def test_hook_runner_reports_a_missing_program(self) -> None:
+        self.assertEqual(wl.run_hook([str(self.tmp / "missing")], 5), 124)
+        self.assertEqual(wl.run_hook(["/bin/false"], 5), 1)
+
     def test_release_by_a_non_holder_changes_nothing(self) -> None:
         a, _ = self.make("schulpc")
         b, _ = self.make("xps")
@@ -296,6 +331,13 @@ class LeaseTest(unittest.TestCase):
                                  "fence_margin": 240}))
         with self.assertRaises(ValueError):  # the fence margin must fit inside the TTL
             wl.load_config(p)
+        for hook in ("sudo", ["sudo", "x"], ["/usr/bin/sudo", ""]):
+            p.write_text(json.dumps({"remote": "x", "host": "schulpc", "state_dir": "/s", "hook": hook}))
+            with self.assertRaises(ValueError):  # an argv list with an absolute program path
+                wl.load_config(p)
+        p.write_text(json.dumps({"remote": "x", "host": "schulpc", "state_dir": "/s",
+                                 "hook": ["/usr/bin/sudo", "-n", "/usr/local/sbin/openbot-standby"]}))
+        self.assertEqual(wl.load_config(p).hook[-1], "/usr/local/sbin/openbot-standby")
 
     def test_cli_check_is_open_on_an_unconfigured_host(self) -> None:
         rc = subprocess.run([sys.executable, "-I", str(SRC), "--config", str(self.tmp / "none.json"), "check"],
