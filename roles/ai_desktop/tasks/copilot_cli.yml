@@ -66,16 +66,7 @@
     mode: '0600'
   when: copilot_cli_config.stat.isreg | default(false)
 
-- name: Check for the cpx script in the helperscripts clone
-  ansible.builtin.stat:
-    path: "{{ copilot_cli_cpx_source }}"
-  register: copilot_cli_cpx
-
-- name: Link cpx into ~/.local/bin (only where helperscripts is cloned)
+- name: Remove legacy cpx symlink (retired 2026-12-17 in favor of native OpenBot delegation)
   ansible.builtin.file:
-    src: "{{ copilot_cli_cpx_source }}"
-    dest: "{{ ai_desktop_user_home }}/.local/bin/cpx"
-    state: link
-  become: true
-  become_user: "{{ ai_desktop_user }}"
-  when: copilot_cli_cpx.stat.exists
+    path: "{{ ai_desktop_user_home }}/.local/bin/cpx"
+    state: absent
