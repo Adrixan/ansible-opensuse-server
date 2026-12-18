@@ -1,0 +1,107 @@
+---
+# Off-OpenBot Android Google Play release runner:
+# on-demand system unit running unprivileged as ai_workstation_user outside openbot.service's 2G/3G cgroup cap
+# so release builds and emulator smoke tests (~3-4 GB RAM) run with kernel-enforced cgroup limits,
+# nice/idle IO and overlap lock against topgrade-nightly, backups and glimmersteig-sprites.
+
+- name: Validate Play release runner variables
+  ansible.builtin.assert:
+    that:
+      - ai_workstation_play_release_wake_agent == '' or ai_workstation_play_release_wake_agent is match('^agent-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+      - ai_workstation_play_release_wake_routine == '' or ai_workstation_play_release_wake_routine is match('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+      - ai_workstation_play_release_nice | int >= 0
+      - ai_workstation_play_release_nice | int <= 19
+    fail_msg: "Check ai_workstation_play_release_wake_{agent,routine} and nice (0..19)."
+    quiet: true
+  when: ai_workstation_play_release | bool
+
+- name: Install the Play release runner script
+  ansible.builtin.copy:
+    src: play-release.py
+    dest: /usr/local/libexec/play-release.py
+    owner: root
+    group: root
+    mode: '0755'
+  when: ai_workstation_play_release | bool
+
+- name: Symlink the Play release CLI
+  ansible.builtin.file:
+    src: /usr/local/libexec/play-release.py
+    dest: /usr/local/bin/play-release
+    state: link
+    force: true
+  when: ai_workstation_play_release | bool
+
+- name: Ensure Play release config directory exists
+  ansible.builtin.file:
+    path: "{{ ai_workstation_user_home }}/.config/play-release"
+    state: directory
+    owner: "{{ ai_workstation_user }}"
+    group: "{{ ai_workstation_user }}"
+    mode: '0700'
+  when: ai_workstation_play_release | bool
+
+- name: Write Play release runner config
+  ansible.builtin.copy:
+    dest: "{{ ai_workstation_user_home }}/.config/play-release/config.env"
+    content: |
+      # Managed by Ansible (role ai_workstation, tasks/play_release.yml)
+      PLAY_RELEASE_CODE_DIR={{ ai_workstation_play_release_code_dir | quote }}
+      PLAY_RELEASE_WAKE_AGENT={{ ai_workstation_play_release_wake_agent | quote }}
+      PLAY_RELEASE_WAKE_ROUTINE={{ ai_workstation_play_release_wake_routine | quote }}
+    owner: "{{ ai_workstation_user }}"
+    group: "{{ ai_workstation_user }}"
+    mode: '0600'
+  no_log: true
+  when: ai_workstation_play_release | bool
+
+- name: Allow the service user to trigger play-release.service without a password
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/play-release
+    content: |
+      # Managed by Ansible (role ai_workstation, tasks/play_release.yml)
+      {{ ai_workstation_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl start play-release.service, /usr/bin/systemctl start --no-block play-release.service, /usr/bin/systemctl stop play-release.service
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/sbin/visudo -cf %s
+  when: ai_workstation_play_release | bool
+
+- name: Install the Play release systemd unit
+  ansible.builtin.template:
+    src: play-release.service.j2
+    dest: /etc/systemd/system/play-release.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: ai_workstation_play_release_unit
+  when: ai_workstation_play_release | bool
+
+- name: Reload systemd after Play release unit changes
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - ai_workstation_play_release | bool
+    - ai_workstation_play_release_unit is changed
+    - not ansible_check_mode
+
+- name: Remove Play release runner files where the flag is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/play-release.service
+    - /etc/sudoers.d/play-release
+    - /usr/local/bin/play-release
+    - /usr/local/libexec/play-release.py
+    - "{{ ai_workstation_user_home }}/.config/play-release/config.env"
+  register: ai_workstation_play_release_removed
+  when: not (ai_workstation_play_release | bool)
+
+- name: Reload systemd after removing Play release unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - not (ai_workstation_play_release | bool)
+    - ai_workstation_play_release_removed is changed
+    - not ansible_check_mode

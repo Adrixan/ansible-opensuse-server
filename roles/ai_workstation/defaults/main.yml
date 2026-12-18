@@ -402,6 +402,21 @@ ai_workstation_glimmersteig_sprites_nice: 15
 ai_workstation_glimmersteig_sprites_oom_score_adjust: 500
 ai_workstation_glimmersteig_sprites_wake_agent: ""
 ai_workstation_glimmersteig_sprites_wake_routine: ""
+# Off-OpenBot Google Play release runner (tasks/play_release.yml):
+# on-demand system unit running unprivileged as ai_workstation_user outside openbot.service's 2G/3G cgroup cap
+# so Android release builds and emulator smoke tests (~3-4 GB RAM) run with kernel-enforced cgroup limits,
+# nice/idle IO and overlap lock against topgrade-nightly, backups and glimmersteig-sprites. Primary workstation
+# only (hosts sets true). Wake UUIDs stay empty in this public repo and are set in the gitignored local hosts file.
+ai_workstation_play_release: false
+ai_workstation_play_release_code_dir: "{{ ai_workstation_user_home }}/code"
+ai_workstation_play_release_memory_high: "4500M"
+ai_workstation_play_release_memory_max: "5500M"
+ai_workstation_play_release_memory_swap_max: "6G"
+ai_workstation_play_release_cpu_quota: "200%"
+ai_workstation_play_release_nice: 15
+ai_workstation_play_release_oom_score_adjust: 500
+ai_workstation_play_release_wake_agent: ""
+ai_workstation_play_release_wake_routine: ""
 # Weekly aspirations job (Peter, 2026-11-16: "Schedule each sunday at 05:00 to check the list, pick an idea according
 # to priority ..."; tasks/aspirations.yml; script yadm ~/.local/bin/aspirations, config ~/sync/ai/aspirations).
 # Primary workstation only: its local hosts file sets true.
