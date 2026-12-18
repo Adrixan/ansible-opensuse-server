@@ -38,7 +38,7 @@ ALLOWED_ENV_KEYS = (
 )
 BUSY_STATES = frozenset({"active", "activating", "deactivating", "reloading", "refreshing"})
 MAX_LOG_KEEP = 30
-DEFAULT_CONFLICT_SYSTEM = "topgrade-nightly.service,openbot-standby.service"
+DEFAULT_CONFLICT_SYSTEM = "topgrade-nightly.service,openbot-standby.service,play-release.service"
 DEFAULT_CONFLICT_USER = "daily-cloud-sync.service,backup-htpc-pull.service"
 HANDOVER_START = "01:55"
 HANDOVER_END = "02:02"
