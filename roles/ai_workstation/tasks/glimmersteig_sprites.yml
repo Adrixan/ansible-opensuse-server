@@ -1,0 +1,137 @@
+---
+# Glimmersteig off-OpenBot sprite runner (Peter, 2026-12-18, "Separate script"):
+# system unit running unprivileged as ai_workstation_user outside openbot.service's 2G/3G cgroup cap so rembg
+# birefnet-general (~5.7 GB) can run with its own kernel-enforced cgroup limits, nice/idle IO and lock against
+# topgrade-nightly and backups. Primary workstation only (its local hosts file enables it).
+
+- name: Validate Glimmersteig sprite runner variables
+  ansible.builtin.assert:
+    that:
+      - ai_workstation_glimmersteig_sprites_wake_agent == '' or ai_workstation_glimmersteig_sprites_wake_agent is match('^agent-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+      - ai_workstation_glimmersteig_sprites_wake_routine == '' or ai_workstation_glimmersteig_sprites_wake_routine is match('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+      - ai_workstation_glimmersteig_sprites_nice | int >= 0
+      - ai_workstation_glimmersteig_sprites_nice | int <= 19
+    fail_msg: "Check ai_workstation_glimmersteig_sprites_wake_{agent,routine} and nice (0..19)."
+    quiet: true
+  when: ai_workstation_glimmersteig_sprites | bool
+
+- name: Install the Glimmersteig sprite runner script
+  ansible.builtin.copy:
+    src: glimmersteig-sprites.py
+    dest: /usr/local/libexec/glimmersteig-sprites.py
+    owner: root
+    group: root
+    mode: '0755'
+  when: ai_workstation_glimmersteig_sprites | bool
+
+- name: Symlink the Glimmersteig sprite CLI
+  ansible.builtin.file:
+    src: /usr/local/libexec/glimmersteig-sprites.py
+    dest: /usr/local/bin/glimmersteig-sprites
+    state: link
+    force: true
+  when: ai_workstation_glimmersteig_sprites | bool
+
+- name: Ensure Glimmersteig sprite config directory exists
+  ansible.builtin.file:
+    path: "{{ ai_workstation_user_home }}/.config/glimmersteig-sprites"
+    state: directory
+    owner: "{{ ai_workstation_user }}"
+    group: "{{ ai_workstation_user }}"
+    mode: '0700'
+  when: ai_workstation_glimmersteig_sprites | bool
+
+- name: Write Glimmersteig sprite runner config
+  ansible.builtin.copy:
+    dest: "{{ ai_workstation_user_home }}/.config/glimmersteig-sprites/config.env"
+    content: |
+      # Managed by Ansible (role ai_workstation, tasks/glimmersteig_sprites.yml)
+      GLIMMERSTEIG_REPO={{ ai_workstation_glimmersteig_dir | quote }}
+      GLIMMERSTEIG_SPRITES_WAKE_AGENT={{ ai_workstation_glimmersteig_sprites_wake_agent | quote }}
+      GLIMMERSTEIG_SPRITES_WAKE_ROUTINE={{ ai_workstation_glimmersteig_sprites_wake_routine | quote }}
+    owner: "{{ ai_workstation_user }}"
+    group: "{{ ai_workstation_user }}"
+    mode: '0600'
+  no_log: true
+  when: ai_workstation_glimmersteig_sprites | bool
+
+- name: Allow the service user to trigger glimmersteig-sprites.service without a password
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/glimmersteig-sprites
+    content: |
+      # Managed by Ansible (role ai_workstation, tasks/glimmersteig_sprites.yml)
+      {{ ai_workstation_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl start glimmersteig-sprites.service, /usr/bin/systemctl start --no-block glimmersteig-sprites.service, /usr/bin/systemctl stop glimmersteig-sprites.service
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/sbin/visudo -cf %s
+  when: ai_workstation_glimmersteig_sprites | bool
+
+- name: Install the Glimmersteig sprite systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - glimmersteig-sprites.service
+    - glimmersteig-sprites.timer
+  register: ai_workstation_glimmersteig_sprites_units
+  when: ai_workstation_glimmersteig_sprites | bool
+
+- name: Reload systemd after Glimmersteig sprite unit changes
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - ai_workstation_glimmersteig_sprites | bool
+    - ai_workstation_glimmersteig_sprites_units is changed
+    - not ansible_check_mode
+
+- name: Ensure Glimmersteig sprite timer state matches configuration
+  ansible.builtin.systemd_service:
+    name: glimmersteig-sprites.timer
+    enabled: "{{ ai_workstation_glimmersteig_sprites_timer | bool }}"
+    state: "{{ 'started' if ai_workstation_glimmersteig_sprites_timer | bool else 'stopped' }}"
+  when:
+    - ai_workstation_glimmersteig_sprites | bool
+    - not ansible_check_mode
+
+- name: Check for a Glimmersteig sprite timer on a machine without the flag
+  ansible.builtin.stat:
+    path: /etc/systemd/system/glimmersteig-sprites.timer
+  register: ai_workstation_glimmersteig_sprites_stale
+  when: not (ai_workstation_glimmersteig_sprites | bool)
+
+- name: Disable the Glimmersteig sprite timer where the flag is off
+  ansible.builtin.systemd_service:
+    name: glimmersteig-sprites.timer
+    enabled: false
+    state: stopped
+  failed_when: false
+  when:
+    - not (ai_workstation_glimmersteig_sprites | bool)
+    - ai_workstation_glimmersteig_sprites_stale.stat.exists | default(false)
+    - not ansible_check_mode
+
+- name: Remove Glimmersteig sprite runner files where the flag is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/glimmersteig-sprites.timer
+    - /etc/systemd/system/glimmersteig-sprites.service
+    - /etc/sudoers.d/glimmersteig-sprites
+    - /usr/local/bin/glimmersteig-sprites
+    - /usr/local/libexec/glimmersteig-sprites.py
+    - "{{ ai_workstation_user_home }}/.config/glimmersteig-sprites/config.env"
+  register: ai_workstation_glimmersteig_sprites_removed
+  when: not (ai_workstation_glimmersteig_sprites | bool)
+
+- name: Reload systemd after removing Glimmersteig sprite units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - not (ai_workstation_glimmersteig_sprites | bool)
+    - ai_workstation_glimmersteig_sprites_removed is changed
+    - not ansible_check_mode
