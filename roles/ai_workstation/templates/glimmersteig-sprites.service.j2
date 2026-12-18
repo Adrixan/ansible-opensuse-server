@@ -1,0 +1,36 @@
+# {{ ansible_managed }}
+# Off-OpenBot sprite generator and rembg cut-out worker for Glimmersteig (runs outside openbot.service's
+# 2G/3G cgroup cap with kernel-enforced cgroup v2 limits, nice/idle IO and overlap lock against backups/topgrade).
+[Unit]
+Description=Glimmersteig sprite generation and rembg cut-out worker
+Documentation=file://{{ ai_workstation_glimmersteig_dir }}/docs/nightly-art.md
+Wants=network-online.target
+After=network-online.target
+ConditionPathIsDirectory={{ ai_workstation_glimmersteig_dir }}/art/gen/ai
+
+[Service]
+Type=oneshot
+User={{ ai_workstation_user }}
+Group={{ ai_workstation_user }}
+WorkingDirectory={{ ai_workstation_glimmersteig_dir }}
+Environment=HOME={{ ai_workstation_user_home }}
+Environment=PATH={{ ai_workstation_user_home }}/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=XDG_RUNTIME_DIR=/run/user/{{ ai_workstation_user_uid }}
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{{ ai_workstation_user_uid }}/bus
+Environment=TZ=Europe/Vienna
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/glimmersteig-sprites.py service-run
+MemoryAccounting=yes
+MemoryHigh={{ ai_workstation_glimmersteig_sprites_memory_high }}
+MemoryMax={{ ai_workstation_glimmersteig_sprites_memory_max }}
+MemorySwapMax={{ ai_workstation_glimmersteig_sprites_memory_swap_max }}
+OOMScoreAdjust={{ ai_workstation_glimmersteig_sprites_oom_score_adjust }}
+CPUAccounting=yes
+CPUQuota={{ ai_workstation_glimmersteig_sprites_cpu_quota }}
+Nice={{ ai_workstation_glimmersteig_sprites_nice }}
+IOAccounting=yes
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+UMask=0077
+TimeoutStartSec=2h

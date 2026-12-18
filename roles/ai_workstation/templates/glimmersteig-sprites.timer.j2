@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# Idle until ai_workstation_glimmersteig_sprites_timer=true (nightly art paused until Peter's G2 verdicts).
+[Unit]
+Description=Glimmersteig sprite queue drain timer (01:05 Europe/Vienna; installed disabled while nightly art is paused)
+
+[Timer]
+OnCalendar={{ ai_workstation_glimmersteig_sprites_on_calendar }}
+Persistent=false
+
+[Install]
+WantedBy=timers.target

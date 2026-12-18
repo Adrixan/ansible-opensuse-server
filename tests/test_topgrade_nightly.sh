@@ -123,5 +123,23 @@ setup alwaysfail; mkhook 40-broken error; echo 'REBOOT_ALWAYS=true' >> "$T/etc/t
 check "reboot always, failed run: run fails" test "$RC" -eq 1
 check "  no reboot line after a failure" bash -c '! grep -q "reboot: needed" <<<"$1"' _ "$OUT"
 
+setup syswaitidle; mkhook 10-ok 0
+printf '#!/usr/bin/env bash\necho inactive\n' > "$T/bin/systemctl"
+chmod +x "$T/bin/systemctl"
+printf 'WAIT_UNITS="system:glimmersteig-sprites.service"\nWAIT_MAX_MIN=0\n' >> "$T/etc/topgrade/nightly.conf"
+run
+check "system wait unit inactive: run succeeds" test "$RC" -eq 0
+check "  status ok" test "$STATUS" = ok
+check "  no start wait note" bash -c '! grep -q "start: still running" <<<"$1"' _ "$OUT"
+
+setup syswaitbusy; mkhook 10-ok 0
+printf '#!/usr/bin/env bash\necho activating\n' > "$T/bin/systemctl"
+chmod +x "$T/bin/systemctl"
+printf 'WAIT_UNITS="system:glimmersteig-sprites.service"\nWAIT_MAX_MIN=0\n' >> "$T/etc/topgrade/nightly.conf"
+run
+check "system wait unit busy: run continues safely after wait" test "$RC" -eq 0
+check "  status ok" test "$STATUS" = ok
+check "  logs wait unit name" has 'start: still running after 0 min: glimmersteig-sprites\.service'
+
 echo "$pass passed, $fail failed"
 ((fail == 0))

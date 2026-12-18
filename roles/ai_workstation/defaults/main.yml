@@ -386,6 +386,22 @@ ai_workstation_repo_security_scan_units: [repo-security-scan.service, repo-secur
 ai_workstation_glimmersteig_nightly_art: false
 ai_workstation_glimmersteig_dir: "{{ ai_workstation_user_home }}/code/glimmersteig"
 ai_workstation_glimmersteig_nightly_art_units: [glimmersteig-nightly-art.service, glimmersteig-nightly-art.timer]
+# Glimmersteig off-OpenBot sprite runner (Peter, 2026-12-18, "Separate script"; tasks/glimmersteig_sprites.yml):
+# system unit running unprivileged as ai_workstation_user outside openbot.service's 2G/3G cgroup cap so rembg
+# birefnet-general (~5.7 GB) can run with its own kernel-enforced cgroup limits, nice/idle IO and lock against
+# topgrade-nightly and backups. Primary workstation only (hosts sets true); timer stays off until Peter resumes
+# nightly art. Wake UUIDs stay empty in this public repo and are set in the gitignored local hosts file.
+ai_workstation_glimmersteig_sprites: false
+ai_workstation_glimmersteig_sprites_timer: false
+ai_workstation_glimmersteig_sprites_on_calendar: "*-*-* 01:05:00 Europe/Vienna"
+ai_workstation_glimmersteig_sprites_memory_high: "5500M"
+ai_workstation_glimmersteig_sprites_memory_max: "6500M"
+ai_workstation_glimmersteig_sprites_memory_swap_max: "6G"
+ai_workstation_glimmersteig_sprites_cpu_quota: "200%"
+ai_workstation_glimmersteig_sprites_nice: 15
+ai_workstation_glimmersteig_sprites_oom_score_adjust: 500
+ai_workstation_glimmersteig_sprites_wake_agent: ""
+ai_workstation_glimmersteig_sprites_wake_routine: ""
 # Weekly aspirations job (Peter, 2026-11-16: "Schedule each sunday at 05:00 to check the list, pick an idea according
 # to priority ..."; tasks/aspirations.yml; script yadm ~/.local/bin/aspirations, config ~/sync/ai/aspirations).
 # Primary workstation only: its local hosts file sets true.

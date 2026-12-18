@@ -377,6 +377,9 @@
 - name: Schedule the Glimmersteig nightly art run (primary workstation only)
   ansible.builtin.import_tasks: glimmersteig_nightly_art.yml
 
+- name: Install the Glimmersteig off-OpenBot sprite runner (primary workstation only)
+  ansible.builtin.import_tasks: glimmersteig_sprites.yml
+
 - name: Merge Syncthing conflict copies of the memory graph
   ansible.builtin.import_tasks: memory_merge.yml
   when: ai_workstation_memory_merge

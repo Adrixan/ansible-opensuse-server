@@ -19,6 +19,8 @@ TOPGRADE_BIN=${T:+$T/bin/topgrade}
 readonly TOPGRADE_BIN=${TOPGRADE_BIN:-/usr/bin/topgrade}  # the package, never a stray copy in /usr/local
 ZYPPER_BIN=${T:+$T/bin/zypper}
 readonly ZYPPER_BIN=${ZYPPER_BIN:-zypper}  # tests: a stub that answers needs-rebooting
+SYSTEMCTL_BIN=${T:+$T/bin/systemctl}
+readonly SYSTEMCTL_BIN=${SYSTEMCTL_BIN:-systemctl}  # tests: a stub for system:<unit> wait checks
 readonly CONF=$T/etc/topgrade/nightly.conf
 readonly TOML=$T/etc/topgrade/nightly.toml
 readonly STATE=$T/var/lib/topgrade-nightly
@@ -33,9 +35,9 @@ REBOOT_ALWAYS=false       # timer runs reboot every night after a successful run
 REBOOT_FROM=1             # reboot window start hour (inclusive)
 REBOOT_UNTIL=6            # reboot window end hour (exclusive)
 MIN_FREE_MB=4096          # free space needed on /
-WAIT_UNITS=""             # "user:unit ..." user units to let finish before the run and before a reboot
+WAIT_UNITS=""             # "user:unit" or "system:unit" units to let finish before the run and before a reboot
 WAIT_MAX_MIN=90           # longest wait for them
-REBOOT_WAIT_UNITS=""      # "user:unit ..." user units to let finish before a reboot only (not before the run)
+REBOOT_WAIT_UNITS=""      # "user:unit" or "system:unit" units to let finish before a reboot only (not before the run)
 REBOOT_WAIT_MAX_MIN=150   # longest wait for them; still running then: the reboot stays pending
 SNAPSHOT_DIR=""           # /etc tarball and package lists before the run (7 kept)
 ANSIBLE_USER=""           # run Ansible roles as this user ...
@@ -118,7 +120,11 @@ busy_units() { # busy_units [units]: default WAIT_UNITS
   local entry user unit state
   for entry in ${1-$WAIT_UNITS}; do
     user=${entry%%:*} unit=${entry#*:}
-    state=$(as_user "$user" systemctl --user show -p ActiveState --value "$unit" 2>/dev/null) || state=""
+    if [[ $user == system ]]; then
+      state=$("$SYSTEMCTL_BIN" show -p ActiveState --value "$unit" 2>/dev/null) || state=""
+    else
+      state=$(as_user "$user" systemctl --user show -p ActiveState --value "$unit" 2>/dev/null) || state=""
+    fi
     case $state in active | activating | deactivating | reloading | refreshing) printf '%s ' "$unit" ;; esac
   done
   return 0
