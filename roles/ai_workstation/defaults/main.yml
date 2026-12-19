@@ -253,7 +253,11 @@ ai_workstation_mcp_shared_servers:
     env: { ZOTERO_LOCAL: "true" }
   - name: nextcloud
     command: "{{ ai_workstation_user_home }}/.local/bin/nextcloud-mcp-server"
-    args: ["run", "--transport", "stdio"]
+    # Only the apps agents use (calendar todos, mail, news, files, contacts, shares, search):
+    # all 19 apps load 146 tools and about 400 kB of schemas (2026-12-19 audit)
+    args: ["run", "--transport", "stdio",
+           "-e", "calendar", "-e", "mail", "-e", "news", "-e", "webdav",
+           "-e", "contacts", "-e", "sharing", "-e", "unified_search"]
     requires_env: [NEXTCLOUD_HOST, NEXTCLOUD_USERNAME, NEXTCLOUD_PASSWORD]
   - name: package-versions
     command: "{{ ai_workstation_user_home }}/.local/bin/package-version-check-mcp"
