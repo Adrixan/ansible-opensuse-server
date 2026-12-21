@@ -227,6 +227,12 @@
       when: enable_text_mode | default(false) | bool
       tags: [text_mode]
 
+    - name: Include sway_session role
+      ansible.builtin.include_role:
+        name: sway_session
+      when: enable_sway_session | default(false) | bool
+      tags: [sway_session]
+
     - name: Include fan_control role
       ansible.builtin.include_role:
         name: fan_control

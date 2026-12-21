@@ -62,6 +62,7 @@ topgrade_nightly_restart_hold:
   - dbus*.service              # the system bus: everything hangs on it
   - display-manager*.service   # ends the desktop session
   - sddm.service
+  - greetd.service             # ends the session (role sway_session)
   - systemd-*.service          # logind, journald, udevd and friends: the reboot takes them
   - user@*.service
   - getty@*.service
