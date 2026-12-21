@@ -205,14 +205,51 @@
     state: absent
   when: not openbot_post_hook | bool
 
-- name: Install the desktop app launcher (own profile, never the server's)
+- name: Install the desktop app launcher (own profile, never the server's) and its entry fixer
   ansible.builtin.copy:
-    src: openbot-desktop
-    dest: /usr/local/bin/openbot-desktop
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
     owner: root
     group: root
     mode: '0755'
+  loop:
+    - { src: openbot-desktop, dest: /usr/local/bin/openbot-desktop }
+    - { src: openbot-desktop-entries, dest: /usr/local/libexec/openbot-desktop-entries }
   when: openbot_desktop_client | bool
+
+# The app's own menu and autostart entries start its binary on the server profile (xps13 standby data, 2026-12-21)
+- name: Deploy the desktop entry watcher (user units)
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ openbot_service_home }}/.config/systemd/user/{{ item }}"
+    owner: "{{ openbot_service_user }}"
+    group: "{{ openbot_service_user }}"
+    mode: '0644'
+  loop: [openbot-desktop-entries.path, openbot-desktop-entries.service]
+  register: openbot_desktop_units
+  when: openbot_desktop_client | bool
+
+- name: Enable the desktop entry watcher
+  ansible.builtin.systemd_service:
+    name: openbot-desktop-entries.path
+    scope: user
+    enabled: true
+    state: started
+    daemon_reload: "{{ openbot_desktop_units.changed }}"
+  become: true
+  become_user: "{{ openbot_service_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ target_user_uid | default(1000) }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ target_user_uid | default(1000) }}/bus"
+  when: openbot_desktop_client | bool and not ansible_check_mode
+
+- name: Point the app's existing entries at the launcher
+  ansible.builtin.command: /usr/local/libexec/openbot-desktop-entries
+  become: true
+  become_user: "{{ openbot_service_user }}"
+  register: openbot_desktop_entries_fixed
+  changed_when: openbot_desktop_entries_fixed.stdout | length > 0
+  when: openbot_desktop_client | bool and not ansible_check_mode
 
 # The app registers itself as the openbot:// handler under the name openbot.desktop (xdg-settings)
 - name: Add the desktop app to the application menu
@@ -242,7 +279,11 @@
     state: absent
   loop:
     - /usr/local/bin/openbot-desktop
+    - /usr/local/libexec/openbot-desktop-entries
     - /usr/share/applications/openbot.desktop
+    - "{{ openbot_service_home }}/.config/systemd/user/default.target.wants/openbot-desktop-entries.path"
+    - "{{ openbot_service_home }}/.config/systemd/user/openbot-desktop-entries.path"
+    - "{{ openbot_service_home }}/.config/systemd/user/openbot-desktop-entries.service"
   register: openbot_desktop_removed
   when: not openbot_desktop_client | bool
 

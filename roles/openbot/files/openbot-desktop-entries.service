@@ -1,0 +1,7 @@
+# Managed by Ansible (role openbot, openbot_desktop_client), changes are overwritten.
+[Unit]
+Description=Point the OpenBot desktop app entries at its launcher
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/openbot-desktop-entries

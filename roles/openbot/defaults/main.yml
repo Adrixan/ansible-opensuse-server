@@ -15,8 +15,8 @@
 # Release: an exact version and the sha256 of its x86_64 AppImage, checked against latest-linux.yml (sha512),
 # SHA256SUMS-linux.txt and the Sigstore log (signed by the release workflow at the tag). Only moves forward: a
 # newer OpenBot migrates the database, an older one cannot open it.
-openbot_version: "0.89.0"
-openbot_appimage_sha256: deb4becbba00b42dba3c2cceac1d8c5169a0230898ca3555d66d11eb77a10631
+openbot_version: "0.92.0"
+openbot_appimage_sha256: f0bdbf279908933dce16173f1ac2f6a4f95128ccd48e6cb600c7473dac8da967
 openbot_repo: openbot-hub/openbot
 openbot_cooldown_hours: 24
 # topgrade-nightly post hook runs openbot-update on this ISO weekday only (the update stops OpenBot for the
