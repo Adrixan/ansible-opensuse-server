@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-21: locked Firefox-only sway session on the primary workstation (Orchestrator relay of Peter's request)
+- New role `sway_session` (merge b502c0a): greetd initial_session autologin into sway, agreety fallback, `graphical.target`; `text_mode` skips its target while `enable_sway_session` is on; `greetd.service` in the topgrade restart hold. Session files in yadm (merge 8212a8d): `~/.config/sway/{config,session,lock}`, `~/.config/swaylock/config`.
+- Verified: syntax check, check mode, live run, second live run changed=0; text_mode check mode skips the target. Live on the console: Type=wayland session locked with Firefox behind it; swaylock killed -> sway stays locked (red), lock command relocks; VT switch shows getty, back stays locked; `swaymsg exit` ends sway, Firefox and the loop (first version left an orphan Firefox: fixed with a shutdown watcher) and shows agreety; greetd restart does not autologin again; OpenBot, mcp-shared, zotero-headless unaffected.
+- Open: full reboot not done (next nightly reboot); unlock with the real password and the physical Super+L key only Peter can test; no idle auto-lock (not requested; swayidle would add it).
+
 ## 2026-12-18: Off-OpenBot Android Play release runner (Orchestrator dispatch)
 - Added `ai_workstation` `tasks/play_release.yml` (flag `ai_workstation_play_release`, default false) installing `/usr/local/libexec/play-release.py` (symlink `/usr/local/bin/play-release`), `/etc/systemd/system/play-release.service`, `/etc/sudoers.d/play-release`, and `~/.config/play-release/config.env` (`0600`).
 - System oneshot unit (`User=Adrixan`, `SupplementaryGroups=kvm`, outside `openbot.service`, no `PrivateTmp` so `adb`, `/tmp/android-*`, and Gradle/Kotlin daemons share `/tmp`) enforces kernel cgroup v2 limits (`MemoryHigh=4500M`, `MemoryMax=5500M`, `MemorySwapMax=6G`, `OOMScoreAdjust=500`, `CPUQuota=200%`, `Nice=15`, `IOSchedulingClass=idle`), validates repo names under `~/code/*-android`, `play/release.json`, step allowlists (`release`, `upload`, `check`, `status`), and `--dry-run`/`--validate`/`--offline`, and optionally invokes `openbot-wake`.
