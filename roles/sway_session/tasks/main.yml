@@ -1,0 +1,61 @@
+---
+# tasks file for sway_session
+- name: Install sway, swaylock, greetd and Firefox without recommends
+  community.general.zypper:
+    name: "{{ sway_session_packages }}"
+    state: present
+    disable_recommends: true
+
+- name: Check the session config from yadm
+  ansible.builtin.stat:
+    path: "{{ sway_session_home }}/{{ item }}"
+  loop: "{{ sway_session_required_files }}"
+  register: sway_session_files
+
+- name: Refuse autologin without the locking session config
+  ansible.builtin.assert:
+    that: sway_session_files.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      Missing {{ sway_session_files.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}
+      in {{ sway_session_home }}: run yadm-sync-all first (yadm owns the sway and swaylock config).
+    quiet: true
+
+- name: Install the greetd config
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: /etc/greetd/config.toml
+    owner: root
+    group: greeter
+    mode: '0644'
+  vars:
+    sway_session_command: "sway --config {{ sway_session_home }}/.config/sway/config"
+
+- name: Read the display manager link
+  ansible.builtin.stat:
+    path: /etc/systemd/system/display-manager.service
+  register: sway_session_dm
+
+- name: Remove a display manager link that is not greetd (openSUSE's legacy DM wrapper)
+  ansible.builtin.file:
+    path: /etc/systemd/system/display-manager.service
+    state: absent
+  when:
+    - sway_session_dm.stat.exists
+    - (sway_session_dm.stat.lnk_target | default('')) | basename != 'greetd.service'
+
+- name: Enable greetd as the display manager (not started here; it takes over the console)
+  ansible.builtin.systemd_service:
+    name: greetd.service
+    enabled: true
+    daemon_reload: true
+
+- name: Read the default boot target
+  ansible.builtin.command: systemctl get-default
+  register: sway_session_target
+  changed_when: false
+  check_mode: false
+
+- name: Boot into the graphical target
+  ansible.builtin.command: systemctl set-default graphical.target
+  when: sway_session_target.stdout != 'graphical.target'
+  changed_when: true

@@ -1,0 +1,27 @@
+---
+# sway_session: boot into a minimal Wayland session that runs only Firefox for one user.
+# greetd logs the user in once per boot (initial_session); the session config (yadm:
+# ~/.config/sway/config, session, lock and ~/.config/swaylock/config) locks the screen with
+# swaylock (ext-session-lock) before Firefox starts, and Super+L locks again at any time.
+# Everything after the initial session (sway exit or crash, greetd restart) falls back to the
+# agreety password prompt, so the autologin never yields an unlocked session.
+sway_session_user: "{{ target_user | default('Adrixan') }}"
+sway_session_home: "/home/{{ sway_session_user }}"
+# VT 1: greetd.service conflicts with getty@tty1; the other VTs keep their getty logins.
+sway_session_vt: 1
+# --no-recommends: the openSUSE sway pattern pulls waybar, wofi, a notification centre and the
+# openSUSE branding config (bar, launcher, terminal); the session needs none of them.
+sway_session_packages:
+  - sway
+  - sway-branding-upstream
+  - swaylock
+  - greetd
+  - greetd-agreety
+  - MozillaFirefox
+# The session config must exist before autologin is switched on: sway exits without it, which
+# fails closed (agreety prompt) but leaves no working session.
+sway_session_required_files:
+  - .config/sway/config
+  - .config/sway/session
+  - .config/sway/lock
+  - .config/swaylock/config

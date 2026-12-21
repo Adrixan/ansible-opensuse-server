@@ -6,9 +6,11 @@
   changed_when: false
   check_mode: false
 
-- name: Boot into the text target
+- name: Boot into the text target (unless sway_session boots into its locked session)
   ansible.builtin.command: systemctl set-default multi-user.target
-  when: text_mode_target.stdout != 'multi-user.target'
+  when:
+    - text_mode_set_default | bool
+    - text_mode_target.stdout != 'multi-user.target'
   changed_when: true
 
 - name: Zotero on a virtual display

@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# greetd: autologin once per boot into the locked Firefox session (role sway_session).
+
+[terminal]
+vt = {{ sway_session_vt }}
+
+[default_session]
+# Fallback whenever no session runs after the first one (sway exit or crash, greetd restart):
+# a password prompt that starts the same locked session.
+command = "agreety --cmd '{{ sway_session_command }}'"
+user = "greeter"
+
+[initial_session]
+# Runs once per boot (runfile in /run); the session locks itself before Firefox starts.
+command = "{{ sway_session_command }}"
+user = "{{ sway_session_user }}"
