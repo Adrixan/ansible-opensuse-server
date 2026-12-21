@@ -111,3 +111,36 @@ openbot_standby_lease_config: "{{ openbot_service_home }}/.config/workstation-le
 # is a client of the account's servers and cannot start a second copy of the agents or touch the standby data.
 # Starting /opt/OpenBot/app/openbot directly uses the server's folder: do not. Set it in the hosts file.
 openbot_desktop_client: false
+
+# Skills of the ChatGPT agents (provider codex, Peter, 2026-12-21). Codex lists every skill of ~/.agents/skills (the
+# drop-in binds ~/.claude/skills there), of ~/.codex/skills/.system and of the agent workspace's .agents/skills, and
+# takes [[skills.config]] rules only from the user layer ~/.codex/config.toml: one set for all four agents (a symlink
+# into a workspace resolves to the same path and is switched off with the global one). The union of their roles stays
+# on (WEB_WORKER of .scratch/agent_skills.py: ui-smells, unslop, i18n-german-edutech, pdf, xlsx; Codex review-agent);
+# every other global, synced and Codex system skill is listed here. Add a new global skill here unless a ChatGPT
+# agent needs it. OpenBot adds its own "unfit" Codex skills (openai-docs, plugins) per thread.
+openbot_codex_skills_off:
+  - android-widget-builder
+  - assignment-song
+  - built-in-browser
+  - chrome-browser
+  - computer-use
+  - create-statusline
+  - deep-research
+  - docs
+  - docx
+  - explainer-video
+  - freelance-profile
+  - google-workspace
+  - grill-me
+  - grilling
+  - imagegen
+  - import-memory
+  - iphone-widget-builder
+  - morning
+  - play-first-release
+  - pptx
+  - rc-roles
+  - skill-creator
+  - skill-installer
+  - writing-craft

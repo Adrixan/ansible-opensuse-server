@@ -251,6 +251,9 @@
   changed_when: true
   when: openbot_desktop_entry is changed or openbot_desktop_removed is changed
 
+- name: Scope the ChatGPT (Codex) agents
+  ansible.builtin.import_tasks: codex.yml
+
 - name: Set up the cold standby
   ansible.builtin.import_tasks: standby.yml
 

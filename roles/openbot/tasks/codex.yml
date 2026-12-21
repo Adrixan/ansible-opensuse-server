@@ -1,0 +1,24 @@
+---
+# Codex keeps OpenBot's MCP placeholders in the same file and edits it with toml_edit, which keeps this block
+- name: Create the Codex home
+  ansible.builtin.file:
+    path: "{{ openbot_service_home }}/.codex"
+    state: directory
+    owner: "{{ openbot_service_user }}"
+    group: "{{ openbot_service_user }}"
+    mode: '0700'
+
+- name: Scope the skills of the ChatGPT (Codex) agents
+  ansible.builtin.blockinfile:
+    path: "{{ openbot_service_home }}/.codex/config.toml"
+    create: true
+    owner: "{{ openbot_service_user }}"
+    group: "{{ openbot_service_user }}"
+    mode: '0600'
+    marker: "# {mark} ANSIBLE MANAGED: openbot_codex_skills_off"
+    block: |
+      {% for name in openbot_codex_skills_off %}
+      [[skills.config]]
+      name = "{{ name }}"
+      enabled = false
+      {% endfor %}
