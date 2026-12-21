@@ -1,0 +1,19 @@
+#!/bin/bash
+# Managed by Ansible (role openbot, openbot_desktop_client), changes are overwritten.
+# The app rewrites its menu and autostart entries to start /opt/OpenBot/app/openbot (the server profile):
+# point their Exec lines back at the launcher. Run by openbot-desktop-entries.path and the role.
+set -euo pipefail
+launcher=/usr/local/bin/openbot-desktop
+
+fix() { # <entry> <Exec arguments>
+  local want="Exec=$launcher$2" tmp
+  [[ -f $1 && ! -L $1 ]] && grep -q '^Exec=' <(grep -vxF "$want" "$1") || return 0
+  tmp=$(mktemp "$1.XXXXXX")
+  sed "s|^Exec=.*|$want|" "$1" >"$tmp"
+  chmod --reference="$1" "$tmp"
+  mv -f "$tmp" "$1"
+  echo "openbot-desktop-entries: $1 now starts $launcher"
+}
+
+fix "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/openbot.desktop" ""
+fix "${XDG_DATA_HOME:-$HOME/.local/share}/applications/openbot.desktop" " %U"

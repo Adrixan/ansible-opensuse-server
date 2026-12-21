@@ -1,0 +1,10 @@
+# Managed by Ansible (role openbot, openbot_desktop_client), changes are overwritten.
+[Unit]
+Description=Keep the OpenBot app entries on its launcher
+
+[Path]
+PathChanged=%h/.config/autostart/openbot.desktop
+PathChanged=%h/.local/share/applications/openbot.desktop
+
+[Install]
+WantedBy=default.target
