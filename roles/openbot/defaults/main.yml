@@ -10,19 +10,24 @@
 # zypper packages below, the AppImage unpacked to /opt/OpenBot/app, the hosting scripts and openbot.service of
 # the release, mode "self". Upstream's self-updater (openbot-update.timer and the units around it) also needs
 # apt and is not installed: /usr/local/sbin/openbot-update does the updates (cooldown, sha512, provenance,
-# data backup, health check, rollback) from the weekly topgrade hook.
+# data backup, health check, rollback) from the weekly topgrade hook and from the app (openbot_app_updates).
 #
 # Release: an exact version and the sha256 of its x86_64 AppImage, checked against latest-linux.yml (sha512),
 # SHA256SUMS-linux.txt and the Sigstore log (signed by the release workflow at the tag). Only moves forward: a
 # newer OpenBot migrates the database, an older one cannot open it.
-openbot_version: "0.92.0"
-openbot_appimage_sha256: f0bdbf279908933dce16173f1ac2f6a4f95128ccd48e6cb600c7473dac8da967
+openbot_version: "0.94.0"
+openbot_appimage_sha256: 2a83dfd87b3a1080c1d5baa4dd236d816c864034ff62b248579e08fef42a8b5d
 openbot_repo: openbot-hub/openbot
 openbot_cooldown_hours: 24
 # topgrade-nightly post hook runs openbot-update on this ISO weekday only (the update stops OpenBot for the
 # data backup); false: no hook, update by hand
 openbot_post_hook: true
 openbot_update_weekday: 7
+# Server Settings > Updates in the OpenBot app (Peter, 2026-12-23: "control further updates directly from within
+# openbot"): openbot-update-request.path hands the app's "Download" and "Restart and install" to openbot-update,
+# with the same cooldown and checks. The app names the newest release; within the cooldown the download ends
+# with "The server staged no release" until the release is old enough. Agents: touch /run/openbot/update-install.
+openbot_app_updates: true
 
 # The user that runs OpenBot and its agents (upstream install option --user)
 openbot_service_user: "{{ target_user }}"
