@@ -2,6 +2,7 @@
 # OpenBot, native self-hosted server (see defaults/main.yml). Remove everything: `sudo openbot logout`,
 # `sudo systemctl disable --now openbot`, delete /etc/systemd/system/openbot.service{,.d}, /opt/OpenBot,
 # /usr/local/bin/openbot, /usr/local/sbin/openbot-{update,install-release}, /etc/topgrade/post.d/72-openbot,
+# /usr/local/libexec/openbot-update-request, /etc/systemd/system/openbot-update-request.{path,service},
 # /etc/systemd/system/openbot-tunnel-*.service, /usr/local/bin/openbot-desktop,
 # /usr/share/applications/openbot.desktop (desktop app profile: ~/.config/OpenBot-desktop), the standby files (tasks/standby.yml), /etc/openbot and /var/cache/openbot; the data (account session, keyring, provider settings, conversations)
 # is ~/.config/OpenBot, ~/.config/openbot-hosted, /srv/openbot-hosted and /srv/openbot-keyring (delete them
@@ -46,6 +47,7 @@
   loop:
     - { src: openbot-install-release, dest: /usr/local/sbin/openbot-install-release }
     - { src: openbot-update, dest: /usr/local/sbin/openbot-update }
+    - { src: openbot-update-request, dest: /usr/local/libexec/openbot-update-request }
     - { src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown", dest: /usr/local/libexec/release-past-cooldown }
 
 - name: Read the installed release
@@ -204,6 +206,71 @@
     path: /etc/topgrade/post.d/72-openbot
     state: absent
   when: not openbot_post_hook | bool
+
+# The app offers Server Settings > Updates only while this path unit exists (OPENBOT_HOSTED_SERVER=1); after a
+# change of it OpenBot reads that at its next start
+- name: Install the update request units of the app
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    owner: root
+    group: root
+    mode: '0644'
+    content: "{{ item.content }}"
+  loop:
+    - name: openbot-update-request.path
+      content: |
+        # Managed by Ansible (role openbot), changes are overwritten
+        [Unit]
+        Description=Watch for an OpenBot update request (Server Settings > Updates)
+
+        [Path]
+        PathExists=/run/openbot/update-stage
+        PathExists=/run/openbot/update-install
+
+        [Install]
+        WantedBy=paths.target
+    - name: openbot-update-request.service
+      content: |
+        # Managed by Ansible (role openbot), changes are overwritten
+        [Unit]
+        Description=Update OpenBot on request (openbot-update)
+        Wants=network-online.target
+        After=network-online.target
+
+        [Service]
+        Type=oneshot
+        Environment=OPENBOT_CACHE_DIR={{ openbot_cache_dir }} OPENBOT_BACKUP_DIR={{ openbot_backup_dir }}
+        Environment=OPENBOT_BACKUP_KEEP={{ openbot_backup_keep }} OPENBOT_COOLDOWN_HOURS={{ openbot_cooldown_hours }}
+        Environment=OPENBOT_REPO={{ openbot_repo }}
+        ExecStart=/usr/local/libexec/openbot-update-request
+        TimeoutStartSec=45min
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbot_request_units
+  when: openbot_app_updates | bool
+
+- name: Watch for update requests of the app
+  ansible.builtin.systemd_service:
+    name: openbot-update-request.path
+    enabled: true
+    state: started
+    daemon_reload: "{{ openbot_request_units.changed }}"
+  when: openbot_app_updates | bool and not ansible_check_mode
+
+- name: Stop watching for update requests when they are off
+  ansible.builtin.systemd_service:
+    name: openbot-update-request.path
+    enabled: false
+    state: stopped
+  failed_when: false
+  when: not openbot_app_updates | bool
+
+- name: Remove the update request units when they are off
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
+  loop: [openbot-update-request.path, openbot-update-request.service]
+  when: not openbot_app_updates | bool
 
 - name: Install the desktop app launcher (own profile, never the server's) and its entry fixer
   ansible.builtin.copy:
