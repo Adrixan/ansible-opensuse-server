@@ -1,0 +1,86 @@
+[
+  {
+    "advisory": "GHSA-42h4-gpjh-8xhf",
+    "package": "domutils",
+    "server": "docs",
+    "fix_unreachable": true,
+    "accepted": "2026-12-24",
+    "accepted_at": "2026-12-24",
+    "accepted_by": "Peter",
+    "review_by": "2027-03-24",
+    "reason": "Transitive dependency via cheerio 1.2.0 in @arabold/docs-mcp-server; domutils 4.x requires an incompatible ESM and domhandler 6 major bump. Loopback-only local MCP server; accepted by Peter on 2026-12-24.",
+    "review": "Remove once cheerio / @arabold/docs-mcp-server upgrades to a fixed release."
+  },
+  {
+    "advisory": "GHSA-qx47-vpjg-465w",
+    "package": "domutils",
+    "server": "docs",
+    "fix_unreachable": true,
+    "accepted": "2026-12-24",
+    "accepted_at": "2026-12-24",
+    "accepted_by": "Peter",
+    "review_by": "2027-03-24",
+    "reason": "Transitive dependency via cheerio 1.2.0 in @arabold/docs-mcp-server; domutils 4.x requires an incompatible ESM and domhandler 6 major bump. Loopback-only local MCP server; accepted by Peter on 2026-12-24.",
+    "review": "Remove once cheerio / @arabold/docs-mcp-server upgrades to a fixed release."
+  },
+  {
+    "advisory": "GHSA-f3vc-4w2g-4762",
+    "package": "domutils",
+    "server": "docs",
+    "fix_unreachable": true,
+    "accepted": "2026-12-24",
+    "accepted_at": "2026-12-24",
+    "accepted_by": "Peter",
+    "review_by": "2027-03-24",
+    "reason": "Transitive dependency via cheerio 1.2.0 in @arabold/docs-mcp-server; domutils 4.x requires an incompatible ESM and domhandler 6 major bump. Loopback-only local MCP server; accepted by Peter on 2026-12-24.",
+    "review": "Remove once cheerio / @arabold/docs-mcp-server upgrades to a fixed release."
+  },
+  {
+    "advisory": "GHSA-5pwf-qwq7-cwxj",
+    "package": "domutils",
+    "server": "docs",
+    "fix_unreachable": true,
+    "accepted": "2026-12-24",
+    "accepted_at": "2026-12-24",
+    "accepted_by": "Peter",
+    "review_by": "2027-03-24",
+    "reason": "Transitive dependency via cheerio 1.2.0 in @arabold/docs-mcp-server; domutils 4.x requires an incompatible ESM and domhandler 6 major bump. Loopback-only local MCP server; accepted by Peter on 2026-12-24.",
+    "review": "Remove once cheerio / @arabold/docs-mcp-server upgrades to a fixed release."
+  },
+  {
+    "advisory": "GHSA-pvqx-4ghw-x6gp",
+    "package": "domutils",
+    "server": "docs",
+    "fix_unreachable": true,
+    "accepted": "2026-12-24",
+    "accepted_at": "2026-12-24",
+    "accepted_by": "Peter",
+    "review_by": "2027-03-24",
+    "reason": "Transitive dependency via cheerio 1.2.0 in @arabold/docs-mcp-server; domutils 4.x requires an incompatible ESM and domhandler 6 major bump. Loopback-only local MCP server; accepted by Peter on 2026-12-24.",
+    "review": "Remove once cheerio / @arabold/docs-mcp-server upgrades to a fixed release."
+  },
+  {
+    "advisory": "GHSA-67qx-9g9r-35qr",
+    "package": "domutils",
+    "server": "docs",
+    "fix_unreachable": true,
+    "accepted": "2026-12-24",
+    "accepted_at": "2026-12-24",
+    "accepted_by": "Peter",
+    "review_by": "2027-03-24",
+    "reason": "Transitive dependency via cheerio 1.2.0 in @arabold/docs-mcp-server; domutils 4.x requires an incompatible ESM and domhandler 6 major bump. Loopback-only local MCP server; accepted by Peter on 2026-12-24.",
+    "review": "Remove once cheerio / @arabold/docs-mcp-server upgrades to a fixed release."
+  },
+  {
+    "advisory": "GHSA-wp8c-jm64-5g84",
+    "package": "parse5",
+    "server": "docs",
+    "fix_unreachable": true,
+    "accepted": "2026-12-24",
+    "accepted_at": "2026-12-24",
+    "accepted_by": "Peter",
+    "review_by": "2027-03-24",
+    "reason": "Transitive dependency via cheerio 1.2.0 in @arabold/docs-mcp-server; parse5 8.1.1 requires incompatible major bumps of parse5-htmlparser2-tree-adapter and parse5-parser-stream (domhandler 6). Loopback-only local MCP server; accepted by Peter on 2026-12-24.",
+    "review": "Remove once cheerio / @arabold/docs-mcp-server upgrades to a fixed release."
+  }
+]

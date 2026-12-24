@@ -113,7 +113,8 @@ ai_workstation_mcp_node_servers:
     package: "@arabold/docs-mcp-server"
     bin: docs-mcp-server
     # glob, minimatch: GHSA-3g3m-2fjr-6pw4, GHSA-g3hv-75wg-m249; css-what (cheerio-select keeps 6.x):
-    # GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff, fixed in 8.1.0 (cheerio tested 2026-12-13)
+    # GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff, fixed in 8.1.0 (cheerio tested 2026-12-13).
+    # domutils and parse5 via cheerio 1.2.0 require incompatible ESM/domhandler-6 major bumps; tracked in audit-exceptions.json.
     overrides: { glob: latest, minimatch: latest, css-what: latest }
     env:
       DOCS_MCP_TELEMETRY: "false"
@@ -130,11 +131,14 @@ ai_workstation_mcp_node_servers:
   - name: ris-austria
     package: "@cyanheads/ris-austria-mcp-server"
     bin: ris-austria-mcp-server
-    overrides: { css-what: latest }    # node-html-markdown keeps css-what 6.x; same advisories as docs
+    # node-html-markdown 2.0.0 pins node-html-parser ^6.1.13 (css-what 6.x, domutils 3.2.2); node-html-parser 9.x
+    # pulls css-select 7 / domutils 4.1.2 and keeps the CJS+ESM API node-html-markdown uses.
+    overrides: { css-what: latest, node-html-parser: latest }
   - name: eur-lex
     package: "@cyanheads/eur-lex-mcp-server"
     bin: eur-lex-mcp-server
-    overrides: { css-what: latest }    # node-html-markdown keeps css-what 6.x; same advisories as docs
+    # Same node-html-markdown 2.0.0 -> node-html-parser ^6.1.13 chain as ris-austria.
+    overrides: { css-what: latest, node-html-parser: latest }
   # Web development (Peter, 2026-11-11, after Chrome's "Modern Web Guidance 1.0" post): both are Google's
   # own packages with no runtime dependencies. Their skills ship inside the package and are linked from
   # the workstation-web plugin, so skill and tool always have the same version.
