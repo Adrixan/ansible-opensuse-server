@@ -49,10 +49,18 @@
   environment:
     PUPPETEER_SKIP_DOWNLOAD: "1"
 
-- name: Audit the Node.js MCP server dependency trees (fails on any known vulnerability)
+- name: Audit the Node.js MCP server dependency trees (fails on any unaccepted vulnerability)
   ansible.builtin.command:
-    argv: [npm, audit, --omit=dev, --audit-level=low]
-    chdir: "{{ ai_workstation_mcp_node_dir }}/{{ item.name }}"
+    argv:
+      - python3
+      - -I
+      - "{{ role_path }}/files/npm-audit-gate.py"
+      - --prefix
+      - "{{ ai_workstation_mcp_node_dir }}/{{ item.name }}"
+      - --server
+      - "{{ item.name }}"
+      - --exceptions
+      - "{{ playbook_dir }}/audit-exceptions.json"
   loop: "{{ ai_workstation_mcp_node_servers }}"
   loop_control:
     label: "{{ item.name }}"

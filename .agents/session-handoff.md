@@ -1,5 +1,13 @@
 # Session Handoff State
 
+## 2026-12-24: unblock ai_workstation MCP audits (Peter's decision sweep via Orchestrator `872228e8`)
+- `docs` (`@arabold/docs-mcp-server@3.7.1`): Peter accepted the 6 high `domutils <=4.0.2` and 1 high `parse5 7.0.0 - 8.1.0` advisories via `cheerio 1.2.0` (upstream fix requires incompatible ESM/`domhandler 6` major bumps). Recorded in repo `audit-exceptions.json` (7 entries, scoped to `server: "docs"`, `fix_unreachable: true`, `review_by: "2027-03-24"`).
+- `ris-austria` and `eur-lex`: added `node-html-parser: latest` override (`9.x` pulls `css-select 7` / `domutils 4.1.2`, keeping CJS+ESM API for `node-html-markdown 2.0.0`), bringing both to 0 vulnerabilities with no exceptions.
+- New fail-closed `roles/ai_workstation/files/npm-audit-gate.py` (mode `0755`, stdlib) wired into `roles/ai_workstation/tasks/mcp_node.yml` + unit tests `tests/test_npm_audit_gate.py`.
+- Verified: `tests/test_npm_audit_gate.py` 8/8; `--syntax-check`; `--check` (`docs` passed, `ris-austria`/`eur-lex` expected pre-update); live run 1 `ok=179 changed=4 failed=0`; live run 2 `ok=179 changed=0 failed=0`; `npm audit` 0 vulns in `/opt/mcp/{eur-lex,ris-austria}`; `NodeHtmlMarkdown.translate` and MCP stdio `initialize` ok on both; `docs-mcp-server --version` `3.7.1`; `mcp-shared.service` active.
+- Also noted: workstation `newspaper-login` reminders dropped 2026-12-24 (Peter logs in on demand).
+- Pending: run `ai_workstation` (and `chmod 700 ~/.local/share/play-upload-keys`) on the standby laptop when awake.
+
 ## 2026-12-21: locked Firefox-only sway session on the primary workstation (Orchestrator relay of Peter's request)
 - New role `sway_session` (merge b502c0a): greetd initial_session autologin into sway, agreety fallback, `graphical.target`; `text_mode` skips its target while `enable_sway_session` is on; `greetd.service` in the topgrade restart hold. Session files in yadm (merge 8212a8d): `~/.config/sway/{config,session,lock}`, `~/.config/swaylock/config`.
 - Verified: syntax check, check mode, live run, second live run changed=0; text_mode check mode skips the target. Live on the console: Type=wayland session locked with Firefox behind it; swaylock killed -> sway stays locked (red), lock command relocks; VT switch shows getty, back stays locked; `swaymsg exit` ends sway, Firefox and the loop (first version left an orphan Firefox: fixed with a shutdown watcher) and shows agreety; greetd restart does not autologin again; OpenBot, mcp-shared, zotero-headless unaffected.
