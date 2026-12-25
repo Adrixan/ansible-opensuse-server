@@ -1,5 +1,12 @@
 # Session Handoff State
 
+## 2026-12-25: OpenBot 0.94.0 -> 0.96.3, 0 h cooldown, and daily update hook
+- Updated OpenBot straight from `0.94.0` to `0.96.3` (`0.95.0` skipped, one restart via `openbot-update-request`, pre-update data backup preserved, `openbot-update --check` reports `UP_TO_DATE: openbot 0.96.3`).
+- Cooldown exception (Peter, 2026-12-25: "I want it today and disregard the cooldown rule for openbot, always update the same day"): `openbot_cooldown_hours: 0` is now both the role default and the `openbot-update` script default. Integrity checks (`latest-linux.yml` sha512, `SHA256SUMS-linux.txt` sha256, Sigstore Rekor provenance), pre-release exclusion, and the hosting-file `HELD` gate remain in place.
+- Daily hook and hosting review: `openbot_update_weekday: ""` switches `/etc/topgrade/post.d/72-openbot` to daily runs. Added `openbot_reviewed_hosting_sha256` rendered to `/etc/openbot/reviewed-hosting.sha256` (`0600`) with strict 2-column sha256 + filename validation in `is_reviewed()`. Reviewed `v0.95.0` through `v0.96.3`: mapped `tzdata-legacy` to `timezone` in `openbot_packages`, intentionally omitted `tint2` (optional, not packaged in openSUSE repos), and accepted upstream `Environment=TMPDIR=/var/tmp`, `Environment=OPENBOT_SERVICE_UMASK=1`, `UMask=0077`, and `TimeoutStartSec=15min`.
+- Verified: `bash tests/test_openbot_update_reviewed.sh` passed; `ansible-playbook main.yml --syntax-check`, `--check`, and two live runs (`changed=0`, `failed=0`, no restart) on the primary workstation.
+- Pending: the standby laptop follows on its next `enable_openbot=true` run when awake.
+
 ## 2026-12-24: unblock ai_workstation MCP audits (Peter's decision sweep via Orchestrator `872228e8`)
 - `docs` (`@arabold/docs-mcp-server@3.7.1`): Peter accepted the 6 high `domutils <=4.0.2` and 1 high `parse5 7.0.0 - 8.1.0` advisories via `cheerio 1.2.0` (upstream fix requires incompatible ESM/`domhandler 6` major bumps). Recorded in repo `audit-exceptions.json` (7 entries, scoped to `server: "docs"`, `fix_unreachable: true`, `review_by: "2027-03-24"`).
 - `ris-austria` and `eur-lex`: added `node-html-parser: latest` override (`9.x` pulls `css-select 7` / `domutils 4.1.2`, keeping CJS+ESM API for `node-html-markdown 2.0.0`), bringing both to 0 vulnerabilities with no exceptions.
