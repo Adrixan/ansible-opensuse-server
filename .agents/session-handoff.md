@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-25: OpenBot 0.96.3 -> 0.96.4 (same-day update)
+- Updated OpenBot from `0.96.3` to `0.96.4` via the idle-gated `openbot-update-request` same-day path (`openbot-update --check` reports `UP_TO_DATE: openbot 0.96.4`, hosting files unchanged, no `HELD` gate).
+- Bumped `openbot_version` to `"0.96.4"` and `openbot_appimage_sha256` to `b03a73df8ecb7217c92155f2ec8fa39a8e6aa7bd7b660a48f3629e890d2e8b69` in `roles/openbot/defaults/main.yml`.
+- Verified: `bash tests/test_openbot_update_reviewed.sh` (`ALL TESTS PASSED`), `ansible-playbook main.yml --syntax-check`, `--check`, and two live runs (`changed=0`, `failed=0`, `openbot.service` not restarted) on the primary workstation.
+
 ## 2026-12-25: OpenBot 0.94.0 -> 0.96.3, 0 h cooldown, and daily update hook
 - Updated OpenBot straight from `0.94.0` to `0.96.3` (`0.95.0` skipped, one restart via `openbot-update-request`, pre-update data backup preserved, `openbot-update --check` reports `UP_TO_DATE: openbot 0.96.3`).
 - Cooldown exception (Peter, 2026-12-25: "I want it today and disregard the cooldown rule for openbot, always update the same day"): `openbot_cooldown_hours: 0` is now both the role default and the `openbot-update` script default. Integrity checks (`latest-linux.yml` sha512, `SHA256SUMS-linux.txt` sha256, Sigstore Rekor provenance), pre-release exclusion, and the hosting-file `HELD` gate remain in place.

@@ -16,8 +16,8 @@
 # Release: an exact version and the sha256 of its x86_64 AppImage, checked against latest-linux.yml (sha512),
 # SHA256SUMS-linux.txt and the Sigstore log (signed by the release workflow at the tag). Only moves forward: a
 # newer OpenBot migrates the database, an older one cannot open it.
-openbot_version: "0.96.3"
-openbot_appimage_sha256: 8b19ac4bc2e339b9daa3ecec636ea0e476ab7c5280988f1dcc65aeaf6037fcf9
+openbot_version: "0.96.4"
+openbot_appimage_sha256: b03a73df8ecb7217c92155f2ec8fa39a8e6aa7bd7b660a48f3629e890d2e8b69
 openbot_repo: openbot-hub/openbot
 # Exception to the global 24 h dependency cooldown (Peter, 2026-12-25: "I want it today and disregard the
 # cooldown rule for openbot, always update the same day"): take the newest stable release immediately.
