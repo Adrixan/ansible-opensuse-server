@@ -1,8 +1,9 @@
 #!/bin/bash
 # Managed by Ansible (role openbot), changes are overwritten.
-# Update the native OpenBot server to the newest release past the cooldown. Upstream's own updater needs apt,
+# Update the native OpenBot server to the newest stable release (default 0 h cooldown, same-day; set OPENBOT_COOLDOWN_HOURS>0 to wait). Upstream's own updater needs apt,
 # so this one does its job on openSUSE: newer than the installed version; HELD for review when the package
-# lists or openbot.service of the release changed (the role maps the packages to zypper and adds a drop-in);
+# lists or openbot.service of the release changed beyond the installed release's files or reviewed digests in
+# /etc/openbot/reviewed-hosting.sha256 (the role maps the packages to zypper and adds a drop-in);
 # the x86_64 AppImage checked against latest-linux.yml (sha512) and SHA256SUMS-linux.txt, and its provenance (a
 # Sigstore entry for its sha256 signed by the release workflow at the tag); a backup of the OpenBot data with
 # the service stopped; install with openbot-install-release; a health check. A failed start restores the
@@ -21,11 +22,12 @@ INSTALL=/opt/OpenBot
 CACHE=${OPENBOT_CACHE_DIR:-/var/cache/openbot}
 BACKUPS=${OPENBOT_BACKUP_DIR:-/var/backups/openbot}
 KEEP=${OPENBOT_BACKUP_KEEP:-3}
-COOLDOWN=${OPENBOT_COOLDOWN_HOURS:-24}
+COOLDOWN=${OPENBOT_COOLDOWN_HOURS:-0}
 REPO=${OPENBOT_REPO:-openbot-hub/openbot}
 HELPER=/usr/local/libexec/release-past-cooldown
 STATE=/run/openbot-update.state
 STAGED=$INSTALL/staged.ready
+REVIEWED=${OPENBOT_REVIEWED_HOSTING:-/etc/openbot/reviewed-hosting.sha256}
 CHECK=false STAGE=false
 case ${1:-} in
   --check) CHECK=true ;;
@@ -55,19 +57,27 @@ version_of() {
 }
 have=$(version_of "$INSTALL/app")
 [[ -n $have ]] || fail "no installed release in $INSTALL/app"
-tag=$(python3 -I "$HELPER" github "$REPO" "$COOLDOWN") || fail "no release past the ${COOLDOWN} h cooldown (GitHub unreachable?)"
+tag=$(python3 -I "$HELPER" github "$REPO" "$COOLDOWN") || fail "no stable release found (cooldown ${COOLDOWN} h; GitHub unreachable?)"
 target=${tag#v}
 [[ $target =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unexpected tag $tag"
 if [[ $(printf '%s\n%s\n' "$target" "$have" | sort -V | tail -n 1) == "$have" ]]; then
   echo "UP_TO_DATE: openbot $have"; exit 0
 fi
 
+is_reviewed() {
+  local file=$1 path=$2 sum
+  [[ -r $REVIEWED ]] || return 1
+  sum=$(sha256sum "$path" | awk '{print $1}')
+  [[ $sum =~ ^[0-9a-f]{64}$ ]] || return 1
+  awk -v f="$file" -v s="$sum" '$0 !~ /^[[:space:]]*(#|$)/ && NF == 2 && $1 == s && $2 == f { found=1; exit } END { exit !found }' "$REVIEWED"
+}
+
 work=$(mktemp -d /var/tmp/openbot-update.XXXXXX)
 raw="https://raw.githubusercontent.com/$REPO/$tag/scripts/hosting"
 for file in packages.txt optional-packages.txt openbot.service; do
   curl -fsSL --max-time 60 "$raw/$file" -o "$work/$file" || fail "cannot fetch scripts/hosting/$file at $tag"
-  if ! cmp -s "$work/$file" "$INSTALL/app/resources/hosting/$file"; then
-    echo "HELD: openbot $have -> $target: scripts/hosting/$file changed at $tag; review it, update openbot_packages or the openbot.service drop-in of the role, then run the role with the new openbot_version"
+  if ! cmp -s "$work/$file" "$INSTALL/app/resources/hosting/$file" && ! is_reviewed "$file" "$work/$file"; then
+    echo "HELD: openbot $have -> $target: scripts/hosting/$file changed at $tag; review it, update openbot_packages or the openbot.service drop-in and openbot_reviewed_hosting_sha256 of the role, then run the role"
     exit 0
   fi
 done

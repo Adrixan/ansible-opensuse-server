@@ -2,7 +2,7 @@
 # Managed by Ansible (role openbot), changes are overwritten.
 # Server Settings > Updates of the OpenBot app on this native server (openbot-update-request.path). The app
 # writes /run/openbot/update-stage ("Download") or /run/openbot/update-install ("Restart and install");
-# upstream's handler needs apt, so this one hands both to openbot-update (cooldown, checks, backup, rollback).
+# upstream's handler needs apt, so this one hands both to openbot-update (integrity checks, backup, rollback).
 # Agents and the shell use the same requests: `touch /run/openbot/update-install` updates OpenBot from outside
 # its own service, so the restart does not end the job that asked for it. Output: journalctl -u
 # openbot-update-request.

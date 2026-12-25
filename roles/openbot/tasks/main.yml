@@ -50,6 +50,20 @@
     - { src: openbot-update-request, dest: /usr/local/libexec/openbot-update-request }
     - { src: "{{ role_path }}/../topgrade_nightly/files/release-past-cooldown", dest: /usr/local/libexec/release-past-cooldown }
 
+- name: Write the reviewed upstream hosting file digests
+  ansible.builtin.copy:
+    dest: /etc/openbot/reviewed-hosting.sha256
+    owner: root
+    group: root
+    mode: '0600'
+    content: |
+      # Managed by Ansible (role openbot), changes are overwritten
+      {% for filename, digests in openbot_reviewed_hosting_sha256.items() %}
+      {% for digest in digests %}
+      {{ digest }}  {{ filename }}
+      {% endfor %}
+      {% endfor %}
+
 - name: Read the installed release
   ansible.builtin.shell: sed -n 's/^X-AppImage-Version=//p' /opt/OpenBot/app/*.desktop 2>/dev/null | head -n 1
   register: openbot_installed
@@ -184,7 +198,7 @@
     label: "{{ item.item.name }}"
   when: not ansible_check_mode
 
-- name: Install the weekly update hook
+- name: Install the daily update hook
   ansible.builtin.copy:
     dest: /etc/topgrade/post.d/72-openbot
     owner: root
@@ -193,8 +207,12 @@
     content: |
       #!/bin/sh
       # Managed by Ansible (role openbot), changes are overwritten
+      {% if openbot_update_weekday | string | length > 0 %}
       # topgrade-nightly post hook (role openbot): openbot-update on ISO weekday {{ openbot_update_weekday }} only.
       [ "$(date +%u)" = "{{ openbot_update_weekday }}" ] || { echo "SKIP: openbot (update day is {{ openbot_update_weekday }})"; exit 0; }
+      {% else %}
+      # topgrade-nightly post hook (role openbot): daily same-day openbot-update (0 h cooldown by default).
+      {% endif %}
       export OPENBOT_CACHE_DIR={{ openbot_cache_dir }} OPENBOT_BACKUP_DIR={{ openbot_backup_dir }}
       export OPENBOT_BACKUP_KEEP={{ openbot_backup_keep }} OPENBOT_COOLDOWN_HOURS={{ openbot_cooldown_hours }}
       export OPENBOT_REPO={{ openbot_repo }}

@@ -9,24 +9,29 @@
 # Upstream's install-server.sh needs apt (Ubuntu, Debian). This role does the same steps on openSUSE: the
 # zypper packages below, the AppImage unpacked to /opt/OpenBot/app, the hosting scripts and openbot.service of
 # the release, mode "self". Upstream's self-updater (openbot-update.timer and the units around it) also needs
-# apt and is not installed: /usr/local/sbin/openbot-update does the updates (cooldown, sha512, provenance,
-# data backup, health check, rollback) from the weekly topgrade hook and from the app (openbot_app_updates).
+# apt and is not installed: /usr/local/sbin/openbot-update does same-day updates (0 h cooldown, sha512,
+# provenance, data backup, health check, rollback) from the daily topgrade hook and from the app
+# (openbot_app_updates).
 #
 # Release: an exact version and the sha256 of its x86_64 AppImage, checked against latest-linux.yml (sha512),
 # SHA256SUMS-linux.txt and the Sigstore log (signed by the release workflow at the tag). Only moves forward: a
 # newer OpenBot migrates the database, an older one cannot open it.
-openbot_version: "0.94.0"
-openbot_appimage_sha256: 2a83dfd87b3a1080c1d5baa4dd236d816c864034ff62b248579e08fef42a8b5d
+openbot_version: "0.96.3"
+openbot_appimage_sha256: 8b19ac4bc2e339b9daa3ecec636ea0e476ab7c5280988f1dcc65aeaf6037fcf9
 openbot_repo: openbot-hub/openbot
-openbot_cooldown_hours: 24
-# topgrade-nightly post hook runs openbot-update on this ISO weekday only (the update stops OpenBot for the
-# data backup); false: no hook, update by hand
+# Exception to the global 24 h dependency cooldown (Peter, 2026-12-25: "I want it today and disregard the
+# cooldown rule for openbot, always update the same day"): take the newest stable release immediately.
+# Integrity checks (sha512, sha256, Sigstore Rekor provenance), pre-release exclusion and the HELD gate
+# on upstream hosting-file changes stay in place.
+openbot_cooldown_hours: 0
+# topgrade-nightly post hook runs openbot-update daily when empty; set an ISO weekday (1..7) to restrict
+# to one day, or openbot_post_hook: false for manual updates only.
 openbot_post_hook: true
-openbot_update_weekday: 7
+openbot_update_weekday: ""
 # Server Settings > Updates in the OpenBot app (Peter, 2026-12-23: "control further updates directly from within
 # openbot"): openbot-update-request.path hands the app's "Download" and "Restart and install" to openbot-update,
-# with the same cooldown and checks. The app names the newest release; within the cooldown the download ends
-# with "The server staged no release" until the release is old enough. Agents: touch /run/openbot/update-install.
+# with the same integrity checks. With openbot_cooldown_hours: 0 any new stable release stages immediately
+# unless HELD for hosting-file review. Agents: touch /run/openbot/update-install.
 openbot_app_updates: true
 
 # The user that runs OpenBot and its agents (upstream install option --user)
@@ -38,7 +43,10 @@ openbot_backup_keep: 3
 
 # Packages of upstream scripts/hosting/packages.txt and optional-packages.txt, mapped to openSUSE (the Electron,
 # X and remote-desktop libraries not listed are already pulled in by the desktop roles), plus squashfs to
-# unpack the AppImage. openbot-update holds an update whose package lists changed until this list follows.
+# unpack the AppImage. packages.txt's tzdata-legacy maps to timezone on openSUSE; optional-packages.txt's
+# tint2 (added at v0.96.2, optional agent-display panel guarded by command -v tint2) is not packaged in
+# openSUSE repos and intentionally omitted. openbot-update holds an update whose package lists changed until
+# this list follows (or the digest is reviewed in openbot_reviewed_hosting_sha256).
 openbot_packages:
   - at-spi2-core
   - bubblewrap
@@ -60,12 +68,31 @@ openbot_packages:
   - socat
   - squashfs
   - thai-fonts
+  - timezone
   - xauth
   - xdpyinfo
   - xorg-x11-server-Xvfb
   - xsetroot
   - xvfb-run
   - zstd
+
+# SHA-256 digests of reviewed upstream scripts/hosting/{packages.txt,optional-packages.txt,openbot.service}
+# files (in addition to the installed release's own copies). openbot-update accepts a release whose hosting
+# files match either the installed release or a digest listed here, so reviewing newer releases in advance
+# unblocks openbot-update without waiting for another role run. Update openbot_packages and the drop-in
+# before adding a digest here.
+openbot_reviewed_hosting_sha256:
+  packages.txt:
+    # v0.96.2..v0.96.3: added tzdata-legacy (covered by openSUSE timezone in openbot_packages)
+    - b937d54e822a9f090a77ea53e54265993742dd668e6415f1dcbc61f44b8b65c9
+  optional-packages.txt:
+    # v0.96.2..v0.96.3: added tint2 (optional agent-display panel, not in openSUSE repos; guarded by command -v)
+    - 9efa223cabeae4395d1961c9746c6c4bffacfb0ed5736a08b223b6a09bcaab4c
+  openbot.service:
+    # v0.95.0: added Environment=TMPDIR=/var/tmp (/var/tmp is on disk, mode 1777)
+    - 4be0da783848093af2b1f75cfa6e5dc421ce932f759d1951d7837a7b2b244c29
+    # v0.96.2..v0.96.3: added Environment=OPENBOT_SERVICE_UMASK=1, UMask=0077, TimeoutStartSec=15min
+    - d454b3818037637a37d3cf2cf3d503dbbe77065ce4df006067c50c8d160aebd8
 
 # Limits of openbot.service (upstream default MemoryMax=90%; schulpc has 7.5 GiB shared with the rc roles).
 # OpenBot sizes its turn queue from the memory limit (2 turns at the same time up to 5 GiB).

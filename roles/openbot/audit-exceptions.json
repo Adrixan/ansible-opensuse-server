@@ -103,7 +103,7 @@
       ]
     }
   },
-  "fix": "Each library has a fixed release, but the packages are inside the signed app.asar: only an OpenBot release can ship them. openbot-update installs the next release past the cooldown weekly.",
+  "fix": "Each library has a fixed release, but the packages are inside the signed app.asar: only an OpenBot release can ship them. openbot-update installs the newest stable release the same day (0 h cooldown; daily hook and same-day check).",
   "not_scanned": "Native binaries of the release (Electron, cua-driver, remote-desktop-runtime, bundled CLIs). The system libraries come from openSUSE and follow zypper dup.",
   "exposure": "The server publishes no port; the hono servers inside listen for the app's own clients. Agents already run with the user's rights and sudo.",
   "status": "accepted",
