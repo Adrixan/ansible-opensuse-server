@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-27: OpenBot 0.96.7 -> 0.96.8 (same-day update)
+- Updated OpenBot from `0.96.7` to `0.96.8` via the idle-gated `openbot-update-request` same-day path (`openbot-update --check` reports `UP_TO_DATE: openbot 0.96.8`, hosting files unchanged, no `HELD` gate).
+- Bumped `openbot_version` to `"0.96.8"` and `openbot_appimage_sha256` to `e238edeab33469ba4690f5210ff8863f013976b5e6f4cce3c1b17cb578f1b452` in `roles/openbot/defaults/main.yml`.
+- Verified: `bash tests/test_openbot_update_reviewed.sh` (`ALL TESTS PASSED`), `ansible-playbook main.yml --syntax-check`, `--check`, and two live runs (`changed=0`, `failed=0`, `openbot.service` not restarted) on the primary workstation.
+
 ## 2026-12-26: OpenBot 0.96.5 -> 0.96.7 (same-day update)
 - Updated OpenBot from `0.96.5` to `0.96.7` via the idle-gated `openbot-update-request` same-day path (`openbot-update --check` reports `UP_TO_DATE: openbot 0.96.7`, hosting files unchanged, no `HELD` gate).
 - Bumped `openbot_version` to `"0.96.7"` and `openbot_appimage_sha256` to `ae345b6c30c3880513cbeb33cd5546f175587b9798bd3f1b2e474e7b2152f043` in `roles/openbot/defaults/main.yml`.
