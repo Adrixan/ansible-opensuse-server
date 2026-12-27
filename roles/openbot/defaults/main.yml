@@ -148,7 +148,7 @@ openbot_desktop_client: false
 # drop-in binds ~/.claude/skills there), of ~/.codex/skills/.system and of the agent workspace's .agents/skills, and
 # takes [[skills.config]] rules only from the user layer ~/.codex/config.toml: one set for all four agents (a symlink
 # into a workspace resolves to the same path and is switched off with the global one). The union of their roles stays
-# on (WEB_WORKER of .scratch/agent_skills.py: ui-smells, unslop, i18n-german-edutech, pdf, xlsx; Codex review-agent);
+# on (WEB_WORKER of .scratch/agent_skills.py: ui-smells, unslop, i18n-german-edutech, pdf, xlsx; diagnosing-bugs; Codex review-agent);
 # every other global, synced and Codex system skill is listed here. Add a new global skill here unless a ChatGPT
 # agent needs it. OpenBot adds its own "unfit" Codex skills (openai-docs, plugins) per thread.
 openbot_codex_skills_off:
