@@ -50,6 +50,7 @@ openbot_backup_keep: 3
 openbot_packages:
   - at-spi2-core
   - bubblewrap
+  - bzip2
   - curl
   - dbus-1-daemon
   - dejavu-fonts
@@ -85,6 +86,8 @@ openbot_reviewed_hosting_sha256:
   packages.txt:
     # v0.96.2..v0.96.3: added tzdata-legacy (covered by openSUSE timezone in openbot_packages)
     - b937d54e822a9f090a77ea53e54265993742dd668e6415f1dcbc61f44b8b65c9
+    # v0.96.9: added bzip2 (openSUSE bzip2 in openbot_packages)
+    - d394ba5d2f897b57feda55552ba32db8a1ca11483894fba60943b0f72cec806d
   optional-packages.txt:
     # v0.96.2..v0.96.3: added tint2 (optional agent-display panel, not in openSUSE repos; guarded by command -v)
     - 9efa223cabeae4395d1961c9746c6c4bffacfb0ed5736a08b223b6a09bcaab4c
