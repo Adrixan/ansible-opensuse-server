@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-27: OpenBot 0.96.8 -> 0.96.9 (same-day update)
+- Updated OpenBot from `0.96.8` to `0.96.9` via the idle-gated `openbot-update-request` same-day path (`openbot-update --check` reports `UP_TO_DATE: openbot 0.96.9`; `packages.txt` addition of `bzip2` reviewed and merged earlier as `29c3dad`).
+- Bumped `openbot_version` to `"0.96.9"` and `openbot_appimage_sha256` to `e3d97a2d3cef79a6b73ebbac0f8485f74265279ebaee59229bd0c93e069fde61` in `roles/openbot/defaults/main.yml`.
+- Verified: `bash tests/test_openbot_update_reviewed.sh` (`ALL TESTS PASSED`), `ansible-playbook main.yml --syntax-check`, `--check`, and two live runs (`changed=0`, `failed=0`, `openbot.service` not restarted) on the primary workstation.
+
 ## 2026-12-27: media-ingest announces UTF-8 names to the FRITZ!Box (Orchestrator, Peter: "make sure it runs clean")
 - Fault: curl sent UTF-8 names without `OPTS UTF8 ON`, so the box stored "Norwegian Bokmål.nob.srt" garbled, the rclone check did not find it and every run would end with `FAILED: FTPS`. Fix: `CURL+=(-Q '*OPTS UTF8 ON')` in `ftps_init`; `tests/ftps_stub.py` now reads names as Latin-1 until the command arrives (old script fails that check, new one passes).
 - The one garbled file on the box was renamed to its real name (nothing deleted or overwritten).
