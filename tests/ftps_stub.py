@@ -4,6 +4,7 @@ Usage: ftps_stub.py <root dir> <port> <cert+key pem> <password file> [cut bytes]
 User "tester", password from the file. With cut bytes > 0 every upload data connection is closed after
 that many bytes, as home routers cut long FTPS transfers; the client has to resume (APPE). With late bytes > 0
 each cut session appends that many bytes to its file 2 seconds later, as a FRITZ!Box cut session flushes late.
+Like a FRITZ!Box it reads file names as Latin-1 until the client sends "OPTS UTF8 ON" and always lists them as UTF-8.
 Writes "ready" to stdout once it listens.
 """
 
@@ -37,9 +38,22 @@ def main() -> None:
                 if late and isinstance(path, str):
                     threading.Timer(2.0, append_late, (path,)).start()
 
+    class Latin1UntilOptsHandler(TLS_FTPHandler):
+        names_utf8 = False
+
+        def decode(self, data: bytes) -> str:
+            return data.decode("utf-8" if self.names_utf8 else "latin-1", self.unicode_errors)
+
+        def ftp_OPTS(self, line: str) -> None:
+            if line.upper() == "UTF8 ON":
+                self.names_utf8 = True
+                self.respond("200 UTF8 set to on")
+            else:
+                super().ftp_OPTS(line)
+
     authorizer = DummyAuthorizer()
     authorizer.add_user("tester", password, root, perm="elradfmwMT")
-    handler = TLS_FTPHandler
+    handler = Latin1UntilOptsHandler
     handler.certfile = pem
     handler.authorizer = authorizer
     handler.tls_control_required = True

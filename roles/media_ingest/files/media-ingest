@@ -146,6 +146,9 @@ ftps_init() {  # curl options and a root-only curl config with the login (never 
   unset pw
   FTPS_URL="ftp://$MEDIA_INGEST_FTPS_HOST:${MEDIA_INGEST_FTPS_PORT:-21}"
   CURL=(-K "$work/curl.cfg" --globoff --ssl-reqd --ftp-pasv --connect-timeout 30 --speed-limit 1024 --speed-time 20 -sS)
+  # curl sends names as UTF-8 but never says so; a FRITZ!Box then reads them as Latin-1 and stores "å" as "Ã¥", which
+  # the rclone check does not find (seen 2026-12-27). The * keeps servers going that do not know the command.
+  CURL+=(-Q '*OPTS UTF8 ON')
   CA_ARGS=()
   if [ -n "${MEDIA_INGEST_FTPS_CA:-}" ]; then
     CURL+=(--cacert "$MEDIA_INGEST_FTPS_CA"); CA_ARGS=(--ca-cert "$MEDIA_INGEST_FTPS_CA")
