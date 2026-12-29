@@ -47,7 +47,7 @@ export MEDIA_INGEST_INBOX=$S/inbox MEDIA_INGEST_FOLDERS="Anime Series" MEDIA_ING
   MEDIA_INGEST_FOLDER_MAP="Series=tv" MEDIA_INGEST_FTPS_ENABLED=true MEDIA_INGEST_FTPS_DEST=MEDIABACKUP HC_URL='' \
   MEDIA_INGEST_FTPS_HOST=127.0.0.1 MEDIA_INGEST_FTPS_PORT=$PORT MEDIA_INGEST_FTPS_USER=tester \
   MEDIA_INGEST_FTPS_CA=$S/cert.pem CREDENTIALS_DIRECTORY=$S/cred MEDIA_INGEST_FTPS_TRIES=20 \
-  MEDIA_INGEST_FTPS_RETRY_SLEEP=0 MEDIA_INGEST_FTPS_SETTLE=0
+  MEDIA_INGEST_FTPS_RETRY_SLEEP=0 MEDIA_INGEST_FTPS_SETTLE=0 MEDIA_INGEST_WAIT_MAX=0
 mk() { mkdir -p "$(dirname "$1")"; head -c "$2" /dev/urandom >"$1"; touch -d "${3:--30 min}" "$1"; }
 start_ftps
 
@@ -136,6 +136,47 @@ mkdir -p "$S/od/Mediathek/Anime"; head -c 1000 /dev/urandom >"$S/od/Mediathek/An
 MEDIA_INGEST_FTPS_ENABLED=false MEDIA_INGEST_ON_CONFLICT=refuse bash "$BIN" >"$S/run6.log" 2>&1; rc=$?
 ok "refuse: run 6 fails" '[ $rc -eq 1 ]'
 ok "refuse: local copy kept" '[ -f "$S/inbox/Anime/C.mkv" ]'
+
+# 7. FTPS before OneDrive, across folders
+start_ftps
+mk "$S/inbox/Anime/D.mkv" 1000
+mk "$S/inbox/Series/E.mkv" 1000
+bash "$BIN" >"$S/run7.log" 2>&1; rc=$?
+ok "order: run 7 exits 0" '[ $rc -eq 0 ]'
+ok "order: every FTPS upload precedes the first OneDrive copy" \
+  '[ "$(grep -n "FTPS: uploaded" "$S/run7.log" | tail -1 | cut -d: -f1)" -lt "$(grep -n "Copied (" "$S/run7.log" | head -1 | cut -d: -f1)" ]'
+
+# 8. a file held open for writing stays although it is old enough
+mk "$S/inbox/Anime/open.mkv" 1000
+exec 7>>"$S/inbox/Anime/open.mkv"
+bash "$BIN" >"$S/run8.log" 2>&1
+ok "open file stays" '[ -f "$S/inbox/Anime/open.mkv" ] && [ ! -e "$S/ftp/MEDIABACKUP/Anime/open.mkv" ]'
+exec 7>&-
+bash "$BIN" >"$S/run8b.log" 2>&1
+ok "closed file goes" '[ ! -e "$S/inbox/Anime/open.mkv" ] && [ -f "$S/ftp/MEDIABACKUP/Anime/open.mkv" ]'
+
+# 9. pickup folders: single file flat, several files as a folder; unfinished downloads and taken names stay
+P=$S/pickup; export MEDIA_INGEST_PICKUP="$P=Series"
+mk "$P/Film (1978)/Film (1978).mkv" 1000
+mk "$P/Pack [x]/Pack.mp4" 1000; mk "$P/Pack [x]/Subs/de.srt" 50
+mk "$P/Loading/Loading.temp_full.mkv" 1000
+mk "$P/Young/Young.mkv" 1000 now
+mk "$P/Held/Held.mkv" 1000; exec 7>>"$P/Held/Held.mkv"
+mk "$P/Twin/Twin.mkv" 1000; mk "$S/inbox/Series/Twin.mkv" 500 now
+bash "$BIN" >"$S/run9.log" 2>&1; rc=$?
+exec 7>&-
+ok "pickup: run 9 exits 0" '[ $rc -eq 0 ]'
+ok "pickup: single file lands flat on both" '[ -f "$S/ftp/MEDIABACKUP/tv/Film (1978).mkv" ] && [ -f "$S/od/Mediathek/tv/Film (1978).mkv" ]'
+ok "pickup: folder with several files keeps its name" '[ -f "$S/ftp/MEDIABACKUP/tv/Pack [x]/Subs/de.srt" ] && [ -f "$S/od/Mediathek/tv/Pack [x]/Pack.mp4" ]'
+ok "pickup: finished entries are gone" '[ ! -e "$P/Film (1978)" ] && [ ! -e "$P/Pack [x]" ]'
+ok "pickup: temp, young and open files stay" '[ -f "$P/Loading/Loading.temp_full.mkv" ] && [ -f "$P/Young/Young.mkv" ] && [ -f "$P/Held/Held.mkv" ]'
+ok "pickup: a name taken in the inbox is not overwritten" '[ -f "$P/Twin/Twin.mkv" ] && [ "$(stat -c %s "$S/inbox/Series/Twin.mkv")" = 500 ]'
+rm -rf "$P" "$S/inbox/Series/Twin.mkv"
+
+# 10. one run waits for a file that is still too young, then uploads it
+mk "$P/Late/Late.mkv" 1000 "-50 sec"
+MEDIA_INGEST_MIN_AGE=1m MEDIA_INGEST_WAIT_MAX=60 bash "$BIN" >"$S/run10.log" 2>&1; rc=$?
+ok "wait: the same run uploads the file" '[ $rc -eq 0 ] && [ -f "$S/ftp/MEDIABACKUP/tv/Late.mkv" ] && [ -f "$S/od/Mediathek/tv/Late.mkv" ]'
 
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]

@@ -9,6 +9,8 @@
       - media_ingest_folders | length > 0
       - media_ingest_folders | select('match', '^[A-Za-z0-9 _-]+$') | list | length == media_ingest_folders | length
       - media_ingest_min_age is match('^[0-9]+m$')
+      - media_ingest_pickup | rejectattr('path', 'match', '^/[^ =]+$') | list | length == 0
+      - media_ingest_pickup | rejectattr('folder', 'in', media_ingest_folders) | list | length == 0
       - media_ingest_on_conflict in ['overwrite', 'refuse']
       - media_ingest_remote is match('^[A-Za-z0-9_-]+$')
       - media_ingest_dest is match('^[^/][^:]*$')
@@ -19,8 +21,8 @@
         and media_ingest_ftps_dest is match('^[^/][^:]*$'))
     fail_msg: >-
       media_ingest needs media_ingest_user, absolute paths, simple folder names, media_ingest_min_age in minutes
-      (e.g. 15m), media_ingest_on_conflict overwrite or refuse, folder map names without spaces, and with
-      media_ingest_ftps_enabled the FTPS host, user, password (controller env) and a relative media_ingest_ftps_dest
+      (e.g. 1m), pickup paths without spaces into one of the inbox folders, media_ingest_on_conflict overwrite or
+      refuse, folder map names without spaces, and with media_ingest_ftps_enabled the FTPS host, user, password (controller env) and a relative media_ingest_ftps_dest
 
 - name: Install rclone
   community.general.zypper:
@@ -46,6 +48,13 @@
     group: "{{ media_ingest_group }}"
     mode: '0755'
   loop: "{{ media_ingest_folders }}"
+
+- name: Create missing pickup folders (existing ones keep their group and mode)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ media_ingest_user }}"
+  loop: "{{ media_ingest_pickup }}"
 
 - name: Create the settings folder
   ansible.builtin.file:
@@ -152,17 +161,18 @@
     owner: root
     group: root
     mode: '0644'
-  loop: [media-ingest.service, media-ingest.timer]
+  loop: [media-ingest.service, media-ingest.timer, media-ingest.path]
   notify: Reload systemd for media-ingest
 
 - name: Apply a pending systemd reload
   ansible.builtin.meta: flush_handlers
 
-- name: Enable and start the media-ingest timer (stopped and disabled while paused)
+- name: Enable and start the media-ingest triggers (stopped and disabled while paused)
   ansible.builtin.systemd_service:
-    name: media-ingest.timer
+    name: "{{ item }}"
     enabled: "{{ not (media_ingest_paused | bool) }}"
     state: "{{ 'stopped' if media_ingest_paused | bool else 'started' }}"
+  loop: [media-ingest.timer, media-ingest.path]
   when: not ansible_check_mode
 
 - name: Delete after watching (media-delete)

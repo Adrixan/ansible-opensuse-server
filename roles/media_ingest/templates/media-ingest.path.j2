@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+# Starts media-ingest when a file or folder arrives; the run itself waits until files are complete. Changes deeper
+# inside an existing subfolder do not show here: media-ingest.timer finds them.
+[Unit]
+Description=Watch the media inbox and the pickup folders
+
+[Path]
+{% for f in media_ingest_folders %}
+PathModified={{ media_ingest_inbox }}/{{ f }}
+{% endfor %}
+{% for p in media_ingest_pickup %}
+PathModified={{ p.path }}
+{% endfor %}
+Unit=media-ingest.service
+
+[Install]
+WantedBy=paths.target

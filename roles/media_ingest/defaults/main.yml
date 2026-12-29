@@ -19,9 +19,12 @@ media_ingest_dest: Mediathek             # folder on the remote; the inbox folde
 media_ingest_folder_map: {}
 # Read-write without SharePoint browsing (rclone's equivalent of disable_site_permission = true)
 media_ingest_access_scopes: Files.Read Files.ReadWrite Files.Read.All Files.ReadWrite.All offline_access
-media_ingest_schedule: "*:0/15"          # OnCalendar
+media_ingest_schedule: "*:0/15"          # OnCalendar of the fallback; media-ingest.path starts a run on every change
+# Download folders whose finished entries move into an inbox folder by themselves: [{path: ..., folder: Movies}]
+# (paths without spaces or "="). A torrent client stops seeding what is moved away.
+media_ingest_pickup: []
 media_ingest_paused: false                # true: timer stopped and disabled (e.g. during a first bulk upload)
-media_ingest_min_age: 15m                # files changed more recently wait for the next run (copies in progress)
+media_ingest_min_age: 1m                 # files changed more recently, or still open for writing, wait
 media_ingest_transfers: 2
 media_ingest_checkers: 4
 media_ingest_tpslimit: 4                 # API calls per second (OneDrive answers bursts with 429)
@@ -90,7 +93,8 @@ media_ingest_delete_error_alert_attempts: 3
 media_ingest_delete_hc_url: ""           # Healthchecks ping URL (from the controller env, never in git)
 # FRITZ media server index rebuild (the TV's DLNA view; FTP writes are not indexed by themselves): the URL of the
 # box's "Indexierung starten" item, http://<fritzbox>:49200/AUDIO/DLNA-1-0/.start_indexation.mp3; fetched when the
-# FTPS library changed (uploads or deletions), at most once per min_hours. Empty = off.
+# FTPS library changed (uploads or deletions), at most once per min_hours. Empty = off. Only for a host in the same
+# LAN as the FTPS server: a private address reaches whatever box is on the host's own network.
 media_ingest_delete_dlna_reindex_url: ""
 media_ingest_delete_dlna_min_hours: 2
 media_ingest_delete_memory_max: 300M

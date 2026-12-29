@@ -1,11 +1,5 @@
 # Session Handoff State
 
-## 2026-12-29: lease tool survives a killed git (OpenBot outage 16:06 to 18:54 CET)
-- Fault: during a short system stall a lease `git fetch` hit its 30 s timeout and was killed; the leftover `refs/lease/seen.lock` failed every later fetch, so the lease holder fenced itself and `openbot-standby` stopped OpenBot. The standby was offline, so nothing took over (epoch unchanged).
-- Fix in `roles/ai_workstation/files/workstation-lease.py`: a timeout sends SIGTERM first (git removes its locks), SIGKILL only after 5 s; before each fetch a `seen.lock` older than twice the git timeout plus 5 s is removed. The next tick (2 min) therefore renews before the fence margin.
-- Verified: `python3 -I tests/test_workstation_lease.py` (30 tests; two of the three new ones failed before the fix), `--syntax-check`, `--check`, live run, second live run `changed=0`, a planted stale lock cleared by the real watch unit.
-- Open: the standby workstation was offline; it needs a `git pull` and a role run with sudo while awake.
-
 ## 2026-12-29: XPS 13 9310 hibernation oops guard (hci_uart on Linux 7.3.7-7.3.9)
 - Root cause: Linux 7.3.7-7.3.9 backported CVE-2026-143119 (`debugfs_remove(qca->debugfs_ibs_dir)` in `qca_close`) while `hci_uart_unregister_device` still called `hci_free_dev` before `hu->proto->close`, causing a NULL dereference oops in `down_write` during `modprobe -r hci_uart` that deadlocked hibernation (fixed upstream in 7.3.10 by `Bluetooth: hci_serdev: Fix use-after-free in hci_uart_unregister_device()`).
 - Fix: `roles/power_management/files/xps13-9310-wireless.sleep` skips `modprobe -r hci_uart` on kernels `7.3.7`-`7.3.9` and guards `post` `modprobe` calls with `[ ! -d /sys/module/... ]`. Added `tests/test_xps13_wireless_sleep.sh`.
@@ -1067,3 +1061,10 @@
 - Planner: `<prefix>;*` package families (newest stable `ndk;<version>`), `<preview>` revisions skipped everywhere, spaced `Pkg.Revision = x` parsed; tests extended. Defaults gained `ndk;*` and `platforms;android-37.2`. Merged bfe2573.
 - schulpc: applied, `ndk/30.0.16248370` installed, second run changed=0; the nightly picks up new NDKs.
 - Open: xps13 was asleep; run `ansible-playbook main.yml -e enable_android_build=true` there when it is awake (on demand only, no nightly there). Old NDK versions are never pruned (about 2.3 GB each).
+
+## 2026-12-29: media_ingest event-driven, FTPS first (feat/media-ingest-instant)
+- Report "not syncing": nothing was stuck (both stores held the same 674 files). Delay per film was about 40 min: moved by hand, 15 min age, 15 min timer, OneDrive first.
+- Now: `media-ingest.path` plus 1 min age and an open-for-writing check (read lease), a run waits for arriving files and repeats until the inbox is empty; pickup folders (AniWorld films; torrents saved to `~/transmission/movies`); FTPS pass before the OneDrive pass. Tests 48/48; m11x check, live 6, live 0; sandboxed copy of the unit with local targets: upload started 63 s after the download ended. No real film has gone through the new version yet.
+- "Film missing on the TV": it was on both stores; the TV index was the gap. The rebuild URL reached the FRITZ!Box at the laptop's site (different device id), never the library's box, since 2026-12-13. URL emptied in the host vars (backup `m11x.ini.bak-20261229-instant`). The library box's index was rebuilt 2026-12-29 19:04 (not by us) and lists the film.
+- Open (Peter): trigger the library box's index from its own LAN (htpc is the only host there, asleep part of the day).
+- Seen, not changed: `aniworld.service.j2` renders `[Unit]` onto the comment line above it, so systemd ignores Description, Wants and After.
