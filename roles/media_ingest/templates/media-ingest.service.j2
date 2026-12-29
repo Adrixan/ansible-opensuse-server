@@ -1,10 +1,12 @@
 # {{ ansible_managed }}
 # One media-ingest run as {{ media_ingest_user }}: moves ready files from {{ media_ingest_inbox }} to
-# {{ media_ingest_remote }}:{{ media_ingest_dest }} (OneDrive){{ ' and the FTPS library' if media_ingest_ftps_enabled | bool else '' }}. Started by media-ingest.timer.
+# {{ media_ingest_remote }}:{{ media_ingest_dest }} (OneDrive){{ ' and the FTPS library' if media_ingest_ftps_enabled | bool else '' }}. Started by media-ingest.path and media-ingest.timer.
 [Unit]
 Description=Upload finished media from the inbox to the media libraries
 Wants=network-online.target
 After=network-online.target
+# a burst of file events must not trip the start limit (it would stop media-ingest.path for good)
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -30,7 +32,8 @@ IOSchedulingClass=idle
 # Sandbox: read-only system; /home is an empty tmpfs with only the inbox and the rclone config bound in
 ProtectSystem=strict
 ProtectHome=tmpfs
-BindPaths={{ media_ingest_inbox }} {{ media_ingest_config_dir }}
+BindPaths={{ media_ingest_inbox }} {{ media_ingest_config_dir }}{% for p in media_ingest_pickup %} -{{ p.path }}{% endfor %}
+
 InaccessiblePaths=-/run/user
 PrivatePIDs=yes
 PrivateIPC=yes

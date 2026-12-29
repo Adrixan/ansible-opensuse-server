@@ -1,6 +1,6 @@
 # {{ ansible_managed }}
 [Unit]
-Description=Upload the media inbox to OneDrive ({{ media_ingest_schedule }})
+Description=Upload the media inbox, fallback for media-ingest.path ({{ media_ingest_schedule }})
 
 [Timer]
 OnCalendar={{ media_ingest_schedule }}

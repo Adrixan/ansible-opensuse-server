@@ -40,7 +40,6 @@ from typing import Callable, Protocol
 REF = "refs/heads/lease"
 SEEN = "refs/lease/seen"
 FILE = "lease.json"
-TERM_WAIT = 5  # seconds git gets to clean up after a timeout before it is killed
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ROLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 DEFAULT_CONFIG = Path.home() / ".config" / "workstation-lease" / "config.json"
@@ -163,23 +162,11 @@ class Remote:
             "GIT_COMMITTER_NAME": f"workstation-lease {self.host}",
             "GIT_COMMITTER_EMAIL": f"workstation-lease@{self.host}.invalid",
         })
-        argv = ["git", "--git-dir", str(self.repo), *args]
-        with subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else None, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, env=env) as proc:
-            try:
-                out, err = proc.communicate(stdin, timeout=self.timeout)
-            except subprocess.TimeoutExpired as e:
-                # SIGTERM first: git then removes its lock files; SIGKILL would leave them behind
-                proc.terminate()
-                try:
-                    proc.wait(TERM_WAIT)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                raise NetError(f"git {args[0]} timed out") from e
-            except BaseException:
-                proc.kill()
-                raise
-        p = subprocess.CompletedProcess(argv, proc.returncode, out, err)
+        try:
+            p = subprocess.run(["git", "--git-dir", str(self.repo), *args], input=stdin, capture_output=True,
+                               text=True, env=env, timeout=self.timeout)
+        except subprocess.TimeoutExpired as e:
+            raise NetError(f"git {args[0]} timed out") from e
         if check and p.returncode != 0:
             raise NetError(f"git {args[0]} failed: {(p.stderr or p.stdout).strip()[:300]}")
         return p
@@ -189,22 +176,10 @@ class Remote:
             self.repo.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "init", "-q", "--bare", str(self.repo)], check=True, capture_output=True)
 
-    def _clear_stale_lock(self) -> None:
-        """Remove the lock a killed git left on SEEN: it would fail every later fetch, so the holder would
-        fence itself for good. No git run here outlives the timeout, so an older lock has no owner."""
-        lock = self.repo / f"{SEEN}.lock"
-        try:
-            if time.time() - lock.stat().st_mtime > 2 * self.timeout + TERM_WAIT:
-                lock.unlink()
-                print(f"removed the stale lock {lock}", file=sys.stderr)
-        except FileNotFoundError:
-            pass
-
     def read(self) -> tuple[str | None, dict | None]:
         """(sha, state) of the branch; (None, None) when it does not exist; state {"_invalid": True} when
         lease.json is unreadable. Raises NetError when the arbiter cannot be reached."""
         self._init()
-        self._clear_stale_lock()
         p = self._git("fetch", "--no-tags", "-q", self.url, f"+{REF}:{SEEN}", check=False)
         if p.returncode != 0:
             if "couldn't find remote ref" in p.stderr:

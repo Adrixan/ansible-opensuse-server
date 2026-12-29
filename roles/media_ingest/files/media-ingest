@@ -1,16 +1,18 @@
 #!/bin/bash
 # Managed by Ansible (role media_ingest), changes are overwritten.
-# media-ingest: upload finished files from the inbox folders to the OneDrive media library and, when configured,
-# to a second media library on an FTPS server; delete a local file only after every target holds it.
-# Per inbox folder: rclone copy to OneDrive, then per file a resumable curl upload to the FTPS server (home routers
-# such as a FRITZ!Box cut FTPS data connections after about two minutes, and rclone's FTP backend cannot resume).
+# media-ingest: upload finished files from the inbox folders to the media libraries: first the FTPS server (when
+# configured), then OneDrive; delete a local file only after every target holds it.
+# Started by media-ingest.path on every change in the inbox or a pickup folder, by media-ingest.timer as a fallback.
+# A run first moves finished downloads from the pickup folders (MEDIA_INGEST_PICKUP "dir=Inbox ...") into the inbox,
+# waits while files are still being written, uploads, and starts over until nothing is left.
+# FTPS: per file a resumable curl upload (home routers such as a FRITZ!Box cut FTPS data connections after about two
+# minutes, and rclone's FTP backend cannot resume).
 # The FTPS upload goes to "<name>.media-ingest-partial" and is renamed when complete; a resumed upload is read back
 # and compared first. An existing file on the server is never overwritten. Then rclone check per target (OneDrive:
 # QuickXorHash; FTPS: size, FTP has no hashes); the local file goes only when it matched on all targets. A file
 # missing on one target stays and is retried on the next run; a failing target does not stop the other.
 # Inbox folders can land in remote folders of another name (MEDIA_INGEST_FOLDER_MAP "Inbox=remote ...").
-# Never rclone sync or move; on the FTPS server only its own partial files are ever removed. Normally started by
-# media-ingest.timer; by hand: `sudo systemctl start media-ingest` (pings and logs as usual) or `media-ingest` as
+# Never rclone sync or move; on the FTPS server only its own partial files are ever removed. By hand: `sudo systemctl start media-ingest` (pings and logs as usual) or `media-ingest` as
 # the owner (no pings; the FTPS login is only available to the service, so a manual run uploads to OneDrive only
 # and deletes nothing).
 # Settings: /etc/media-ingest/media-ingest.conf (+ ftps.env). Exit codes: 0 ok or nothing to do, 1 upload errors
@@ -37,18 +39,85 @@ ping_hc() {  # ping_hc <suffix|""> <body>
   [ -n "$HC_URL" ] || return 0
   curl -fsS -m 15 --retry 3 -o /dev/null --data-binary "${2:-}" "${HC_URL}${1:+/$1}" || log "healthcheck ping failed"
 }
-# Empty subfolders go once they have been untouched for the minimum age (a folder just created for a copy stays);
+# Empty subfolders go once they have been untouched for a while (a folder just created for a copy stays);
 # the section folders themselves always stay.
 prune_dirs() {
   local f
   for f in "${FOLDERS[@]}"; do
-    find "$MEDIA_INGEST_INBOX/$f" -mindepth 1 -depth -type d ! -name '.*' -empty -mmin "+${MEDIA_INGEST_MIN_AGE%m}" \
+    find "$MEDIA_INGEST_INBOX/$f" -mindepth 1 -depth -type d ! -name '.*' -empty -mmin "+${MEDIA_INGEST_PRUNE_MIN:-15}" \
       -delete 2>/dev/null || true
   done
 }
 make_folders() {
   local f
   for f in "${FOLDERS[@]}"; do mkdir -p "$MEDIA_INGEST_INBOX/$f" || return 1; done
+}
+
+# Reads NUL-separated paths, prints (NUL-separated) those some process still holds open for writing: the kernel
+# refuses a read lease on such a file, also when the writer is outside this service's PID namespace.
+open_for_writing() {
+  python3 -I -c '
+import errno, fcntl, os, sys
+for p in filter(None, sys.stdin.buffer.read().split(b"\0")):
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        continue
+    try:
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+    except OSError as e:
+        if e.errno == errno.EAGAIN:
+            sys.stdout.buffer.write(p + b"\0")
+    finally:
+        os.close(fd)
+'
+}
+# Finished downloads: an entry of a pickup folder moves into its inbox folder once every file in it is older than
+# the minimum age, closed and not a downloader's temp file. A folder with a single file arrives as that file. The
+# copy keeps a hidden name until it is complete (the folders are separate mounts here, a mv would copy in the open).
+pick_up() {
+  local pair dir dest entry name src tmp files
+  shopt -s nullglob
+  for pair in ${MEDIA_INGEST_PICKUP:-}; do
+    dir=${pair%=*} dest=$MEDIA_INGEST_INBOX/${pair##*=}
+    for entry in "$dir"/*; do
+      [ -L "$entry" ] && continue
+      mapfile -d '' -t files < <(find "$entry" -type f -print0)
+      [ "${#files[@]}" -gt 0 ] || continue
+      [ -z "$(find "$entry" \( -type f -newermt "-$((${MEDIA_INGEST_MIN_AGE%m} * 60)) seconds" \) -o -name '*.temp_*' \
+        -o -name '*.new.mkv' -o -name '*.convert.mkv' -o -name '*.convert.mp4' -o -name '*.hlswork*' -o -name '*.part' \
+        -o -name '*.partial' -o -name '*.crdownload' -o -name '*.tmp' -o -name '*.aria2' | head -n 1)" ] || continue
+      [ "$(printf '%s\0' "${files[@]}" | open_for_writing | wc -c)" -eq 0 ] || continue
+      if [ "${#files[@]}" -eq 1 ]; then src=${files[0]}; else src=$entry; fi
+      name=${src##*/} tmp=$dest/.pickup-tmp
+      if [ -e "$dest/$name" ]; then log "pickup: $name is already in the inbox, left in $dir"; continue; fi
+      rm -rf -- "$tmp"
+      if rclone copyto "$src" "$tmp" --config /dev/null --log-level ERROR && mv -T -- "$tmp" "$dest/$name"; then
+        rm -rf -- "$entry"
+        log "pickup: $name -> ${pair##*=}"
+      else
+        rm -rf -- "$tmp"
+        log "pickup: cannot move $name from $dir"
+      fi
+    done
+  done
+  shopt -u nullglob
+}
+# Ready files of the inbox (relative paths, one per line): filter, minimum age, not open for writing.
+list_ready() {
+  local out busy
+  out=$(rclone lsf -R --files-only --filter-from "$MEDIA_INGEST_FILTER" --min-age "$MEDIA_INGEST_MIN_AGE" \
+    --config /dev/null "$MEDIA_INGEST_INBOX" 2>&1) || { printf '%s' "$out"; return 1; }
+  [ -n "$out" ] || return 0
+  busy=$(cd "$MEDIA_INGEST_INBOX" && printf '%s\n' "$out" | tr '\n' '\0' | open_for_writing | tr '\0' '\n')
+  if [ -n "$busy" ]; then printf '%s\n' "$out" | grep -vxF -e "$busy" || true; else printf '%s\n' "$out"; fi
+}
+# Is something still arriving (a file written in the last 10 minutes, partial and temp files included)?
+arriving() {
+  local dirs=("$MEDIA_INGEST_INBOX") pair
+  for pair in ${MEDIA_INGEST_PICKUP:-}; do [ -d "${pair%=*}" ] && dirs+=("${pair%=*}"); done
+  [ -n "$(find "${dirs[@]}" -type f -mmin -10 2>/dev/null | head -n 1)" ]
 }
 
 mkdir -p "$MEDIA_INGEST_CACHE"
@@ -95,13 +164,18 @@ if [ "${MEDIA_INGEST_FTPS_ENABLED:-false}" = true ]; then
   fi
 fi
 
-# Local pre-check with the same filter, no API call: is any file ready?
-if ! ready=$(rclone lsf -R --files-only --filter-from "$MEDIA_INGEST_FILTER" --min-age "$MEDIA_INGEST_MIN_AGE" \
-             --config /dev/null "$MEDIA_INGEST_INBOX" 2>&1); then
-  log "cannot list the inbox: $ready"
-  ping_hc fail "media-ingest: cannot list the inbox"
-  exit 1
-fi
+# Local pre-check, no API call: is any file ready? While files are still arriving, wait for them.
+SECONDS=0
+while :; do
+  pick_up
+  if ! ready=$(list_ready); then
+    log "cannot list the inbox: $ready"
+    ping_hc fail "media-ingest: cannot list the inbox"
+    exit 1
+  fi
+  if [ -n "$ready" ] || [ "$SECONDS" -ge "${MEDIA_INGEST_WAIT_MAX:-7200}" ] || ! arriving; then break; fi
+  sleep 10
+done
 if [ -z "$ready" ]; then
   prune_dirs
   log "nothing to move"
@@ -112,7 +186,6 @@ fi
 ping_hc start ""
 work=$(mktemp -d "$MEDIA_INGEST_CACHE/run.XXXXXX") || exit 1
 trap 'rm -rf -- "$work"' EXIT
-FILTER=(--filter-from "$MEDIA_INGEST_EXCLUDES" --min-age "$MEDIA_INGEST_MIN_AGE")
 REMOTE_ARGS=(--config "$MEDIA_INGEST_CONFIG" --cache-dir "$MEDIA_INGEST_CACHE/rclone")
 # shellcheck disable=SC2054  # "modtime,ascending" is one rclone value
 COPY=(--transfers "${MEDIA_INGEST_TRANSFERS:-2}" --checkers "${MEDIA_INGEST_CHECKERS:-4}"
@@ -274,33 +347,43 @@ if $FTPS && ! ftps_init; then
   log "cannot prepare the FTPS login"
   FTPS=false KEEP_LOCAL=true ftp_fail=1
 fi
+# One list per inbox folder for both passes: a file that arrives during the uploads waits for the next round.
 for f in "${FOLDERS[@]}"; do
+  printf '%s\n' "$ready" | sed -n "s|^$f/||p" >"$work/$f.ready"
+done
+# Pass 1: FTPS (the TV), all folders
+if $FTPS; then
+  for f in "${FOLDERS[@]}"; do
+    [ -s "$work/$f.ready" ] || continue
+    src="$MEDIA_INGEST_INBOX/$f"
+    d=${DEST_OF[$f]:-$f}
+    # shellcheck disable=SC2153  # set in media-ingest.conf
+    while IFS= read -r rel; do
+      ftps_put "$src/$rel" "$MEDIA_INGEST_FTPS_DEST/$d/$rel" </dev/null || ftp_fail=1
+    done <"$work/$f.ready"
+    : >"$work/$f.ftp"
+    rclone check "$src" "$FTPS_REMOTE:$MEDIA_INGEST_FTPS_DEST/$d" --files-from-raw "$work/$f.ready" \
+      "${REMOTE_ARGS[@]}" "${CA_ARGS[@]}" --one-way --size-only --match "$work/$f.ftp" \
+      --log-level ERROR || ftp_fail=1
+  done
+fi
+# Pass 2: OneDrive; then delete what every target holds
+for f in "${FOLDERS[@]}"; do
+  [ -s "$work/$f.ready" ] || continue
   src="$MEDIA_INGEST_INBOX/$f"
-  d=${DEST_OF[$f]:-$f}
-  rclone lsf -R --files-only "${FILTER[@]}" --config /dev/null "$src" >"$work/ready" 2>/dev/null || true
-  [ -s "$work/ready" ] || continue
-  od="$MEDIA_INGEST_REMOTE:$MEDIA_INGEST_DEST/$d"
-  rclone copy "$src" "$od" "${FILTER[@]}" "${REMOTE_ARGS[@]}" "${COPY[@]}" >"$work/od.log" 2>&1 || od_fail=1
+  od="$MEDIA_INGEST_REMOTE:$MEDIA_INGEST_DEST/${DEST_OF[$f]:-$f}"
+  LIST=(--files-from-raw "$work/$f.ready")
+  rclone copy "$src" "$od" "${LIST[@]}" "${REMOTE_ARGS[@]}" "${COPY[@]}" >"$work/od.log" 2>&1 || od_fail=1
   cat "$work/od.log"
   uploaded=$((uploaded + $(copies "$work/od.log")))
   : >"$work/od.match"
-  rclone check "$src" "$od" "${FILTER[@]}" "${REMOTE_ARGS[@]}" --one-way --match "$work/od.match" \
+  rclone check "$src" "$od" "${LIST[@]}" "${REMOTE_ARGS[@]}" --one-way --match "$work/od.match" \
     --log-level ERROR || od_fail=1
+  LC_ALL=C sort -u "$work/od.match" >"$work/done"
   if $FTPS; then
-    # shellcheck disable=SC2153  # set in media-ingest.conf
-    while IFS= read -r rel; do
-      ftps_put "$src/$rel" "$MEDIA_INGEST_FTPS_DEST/$d/$rel" || ftp_fail=1
-    done <"$work/ready"
-    : >"$work/ftp.match"
-    # the ready list, not --min-age: rclone applies the age filter to the server side too
-    rclone check "$src" "$FTPS_REMOTE:$MEDIA_INGEST_FTPS_DEST/$d" --files-from-raw "$work/ready" "${REMOTE_ARGS[@]}" \
-      "${CA_ARGS[@]}" --one-way --size-only --match "$work/ftp.match" \
-      --log-level ERROR || ftp_fail=1
-    LC_ALL=C sort -u "$work/od.match" >"$work/a"
-    LC_ALL=C sort -u "$work/ftp.match" >"$work/b"
-    LC_ALL=C comm -12 "$work/a" "$work/b" >"$work/done"
-  else
-    LC_ALL=C sort -u "$work/od.match" >"$work/done"
+    LC_ALL=C sort -u "$work/$f.ftp" >"$work/ftp"
+    LC_ALL=C comm -12 "$work/done" "$work/ftp" >"$work/both"
+    mv -f "$work/both" "$work/done"
   fi
   $KEEP_LOCAL && : >"$work/done"
   n=$(grep -c . "$work/done" || true)
@@ -312,7 +395,7 @@ for f in "${FOLDERS[@]}"; do
       od_fail=1
     fi
   fi
-  kept=$((kept + $(grep -c . "$work/ready") - n))
+  kept=$((kept + $(grep -c . "$work/$f.ready") - n))
 done
 prune_dirs
 
@@ -336,4 +419,8 @@ if [ -n "$free" ] && [ "$MIN_FREE_GB" -gt 0 ] && [ "$free" -lt $((MIN_FREE_GB * 
   exit 1
 fi
 ping_hc "" "$summary"
+if [ "$deleted" -gt 0 ] && [ "$kept" -eq 0 ]; then   # another round for what arrived meanwhile
+  rm -rf -- "$work"
+  exec "$BASH" "$0"
+fi
 exit 0

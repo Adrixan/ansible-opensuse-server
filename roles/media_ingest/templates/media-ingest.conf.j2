@@ -12,6 +12,7 @@ MEDIA_INGEST_FILTER=/etc/media-ingest/filter.txt
 MEDIA_INGEST_EXCLUDES=/etc/media-ingest/excludes.txt
 MEDIA_INGEST_FOLDER_MAP={{ (media_ingest_folder_map.items() | map('join', '=') | join(' ')) | quote }}
 MEDIA_INGEST_MIN_AGE={{ media_ingest_min_age | quote }}
+MEDIA_INGEST_PICKUP="{% for p in media_ingest_pickup %}{{ p.path }}={{ p.folder }}{{ '' if loop.last else ' ' }}{% endfor %}"
 MEDIA_INGEST_CACHE=/var/cache/media-ingest
 MEDIA_INGEST_TRANSFERS={{ media_ingest_transfers | int }}
 MEDIA_INGEST_CHECKERS={{ media_ingest_checkers | int }}
