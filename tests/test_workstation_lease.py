@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -231,6 +232,45 @@ class LeaseTest(unittest.TestCase):
         self.clock.t += 1000
         b.watch()  # takeover starts the takeover roles only
         self.assertEqual(broles.started, ["greeter"])
+
+    # --- leftover git locks ------------------------------------------------------------------------
+    def leave_lock(self, lease: object, age: float) -> Path:
+        lock = lease.remote.repo / f"{wl.SEEN}.lock"
+        lock.touch()
+        t = time.time() - age
+        os.utime(lock, (t, t))
+        return lock
+
+    def test_watch_clears_the_lock_of_a_killed_git_and_renews(self) -> None:
+        a, _ = self.make("schulpc")
+        a.acquire()
+        lock = self.leave_lock(a, age=120)
+        self.clock.t += 120
+        self.assertEqual(a.watch(), "renewed (epoch 1)")
+        self.assertFalse(lock.exists())
+
+    def test_a_lock_a_running_git_may_hold_stays(self) -> None:
+        a, _ = self.make("schulpc")
+        a.acquire()
+        lock = self.leave_lock(a, age=5)
+        self.assertIn("arbiter unreachable", a.watch())
+        self.assertTrue(lock.exists())
+
+    def test_timeout_lets_git_clean_up_first(self) -> None:
+        a, _ = self.make("schulpc", git_timeout=1)
+        bindir, mark = self.tmp / "bin", self.tmp / "cleaned"
+        bindir.mkdir()
+        fake = bindir / "git"
+        fake.write_text(f"#!/bin/sh\ntrap 'touch \"{mark}\"; kill $!; exit 143' TERM\nsleep 20 &\nwait\n")
+        fake.chmod(0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{bindir}:{path}"
+        try:
+            with self.assertRaises(wl.NetError):
+                a.remote._git("fetch")
+        finally:
+            os.environ["PATH"] = path
+        self.assertTrue(mark.exists())
 
     # --- release, force ----------------------------------------------------------------------------
     def test_release_stops_roles_and_the_other_host_takes_the_free_lease(self) -> None:

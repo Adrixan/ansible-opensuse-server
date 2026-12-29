@@ -1,5 +1,11 @@
 # Session Handoff State
 
+## 2026-12-29: lease tool survives a killed git (OpenBot outage 16:06 to 18:54 CET)
+- Fault: during a short system stall a lease `git fetch` hit its 30 s timeout and was killed; the leftover `refs/lease/seen.lock` failed every later fetch, so the lease holder fenced itself and `openbot-standby` stopped OpenBot. The standby was offline, so nothing took over (epoch unchanged).
+- Fix in `roles/ai_workstation/files/workstation-lease.py`: a timeout sends SIGTERM first (git removes its locks), SIGKILL only after 5 s; before each fetch a `seen.lock` older than twice the git timeout plus 5 s is removed. The next tick (2 min) therefore renews before the fence margin.
+- Verified: `python3 -I tests/test_workstation_lease.py` (30 tests; two of the three new ones failed before the fix), `--syntax-check`, `--check`, live run, second live run `changed=0`, a planted stale lock cleared by the real watch unit.
+- Open: the standby workstation was offline; it needs a `git pull` and a role run with sudo while awake.
+
 ## 2026-12-29: XPS 13 9310 hibernation oops guard (hci_uart on Linux 7.3.7-7.3.9)
 - Root cause: Linux 7.3.7-7.3.9 backported CVE-2026-143119 (`debugfs_remove(qca->debugfs_ibs_dir)` in `qca_close`) while `hci_uart_unregister_device` still called `hci_free_dev` before `hu->proto->close`, causing a NULL dereference oops in `down_write` during `modprobe -r hci_uart` that deadlocked hibernation (fixed upstream in 7.3.10 by `Bluetooth: hci_serdev: Fix use-after-free in hci_uart_unregister_device()`).
 - Fix: `roles/power_management/files/xps13-9310-wireless.sleep` skips `modprobe -r hci_uart` on kernels `7.3.7`-`7.3.9` and guards `post` `modprobe` calls with `[ ! -d /sys/module/... ]`. Added `tests/test_xps13_wireless_sleep.sh`.
