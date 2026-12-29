@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-29: OpenBot 0.96.9 -> 0.97.0 (same-day update)
+- Updated OpenBot from `0.96.9` to `0.97.0` via the idle-gated `openbot-update-request` same-day path (`openbot-update --check` reports `UP_TO_DATE: openbot 0.97.0`, hosting files unchanged, no `HELD` gate).
+- Bumped `openbot_version` to `"0.97.0"` and `openbot_appimage_sha256` to `75f657ed64533549fa8fd6e173531097342db86cebaa7acc1393aadab986aaf1` in `roles/openbot/defaults/main.yml`.
+- Verified: `bash tests/test_openbot_update_reviewed.sh` (`ALL TESTS PASSED`), `ansible-playbook main.yml --syntax-check`, `--check`, and two live runs (`changed=0`, `failed=0`, `openbot.service` not restarted) on the primary workstation.
+
 ## 2026-12-29: lease tool survives a killed git (OpenBot outage 16:06 to 18:54 CET)
 - Fault: during a short system stall a lease `git fetch` hit its 30 s timeout and was killed; the leftover `refs/lease/seen.lock` failed every later fetch, so the lease holder fenced itself and `openbot-standby` stopped OpenBot. The standby was offline, so nothing took over (epoch unchanged).
 - Fix in `roles/ai_workstation/files/workstation-lease.py`: a timeout sends SIGTERM first (git removes its locks), SIGKILL only after 5 s; before each fetch a `seen.lock` older than twice the git timeout plus 5 s is removed. The next tick (2 min) therefore renews before the fence margin.
