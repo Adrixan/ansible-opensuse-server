@@ -4,11 +4,25 @@
 # hibernation and load them again after the resume. systemd-sleep runs hooks
 # synchronously, so the unload ends before the freeze and the reload starts
 # only after the resume. bluetoothd stays up and picks up the new hci0.
+# Linux 7.3.7 through 7.3.9 backported CVE-2026-143119 (debugfs_remove in
+# qca_close) before hci_uart_unregister_device moved hci_free_dev after
+# proto->close (fixed in 7.3.10), so unloading hci_uart on those kernels
+# triggers a NULL dereference oops that deadlocks hibernation. Skip the
+# hci_uart unload on those kernels so hibernation still succeeds until reboot.
 # Managed by Ansible (power_management); local edits are overwritten.
 set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 log() { echo "xps13-9310-wireless ${1:-}: $2" >&2; }
+
+hci_uart_unload_crashes() {
+  case "${1:-}" in
+    7.3.7|7.3.7-*|7.3.8|7.3.8-*|7.3.9|7.3.9-*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+krel=$(uname -r)
 
 case "${1:-}" in
   pre)
@@ -16,12 +30,20 @@ case "${1:-}" in
       modprobe -r ath11k_pci ath11k || log pre "unloading ath11k failed"
     fi
     if [ -d /sys/module/hci_uart ]; then
-      modprobe -r hci_uart || log pre "unloading hci_uart failed"
+      if hci_uart_unload_crashes "$krel"; then
+        log pre "skipping hci_uart unload on kernel $krel (qca_close debugfs oops in 7.3.7-7.3.9; fixed in 7.3.10)"
+      else
+        modprobe -r hci_uart || log pre "unloading hci_uart failed"
+      fi
     fi
     ;;
   post)
-    modprobe ath11k_pci || log post "loading ath11k_pci failed"
-    modprobe hci_uart || log post "loading hci_uart failed"
+    if [ ! -d /sys/module/ath11k_pci ]; then
+      modprobe ath11k_pci || log post "loading ath11k_pci failed"
+    fi
+    if [ ! -d /sys/module/hci_uart ]; then
+      modprobe hci_uart || log post "loading hci_uart failed"
+    fi
     ;;
 esac
 exit 0

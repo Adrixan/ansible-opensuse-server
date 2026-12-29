@@ -1,5 +1,10 @@
 # Session Handoff State
 
+## 2026-12-29: XPS 13 9310 hibernation oops guard (hci_uart on Linux 7.3.7-7.3.9)
+- Root cause: Linux 7.3.7-7.3.9 backported CVE-2026-143119 (`debugfs_remove(qca->debugfs_ibs_dir)` in `qca_close`) while `hci_uart_unregister_device` still called `hci_free_dev` before `hu->proto->close`, causing a NULL dereference oops in `down_write` during `modprobe -r hci_uart` that deadlocked hibernation (fixed upstream in 7.3.10 by `Bluetooth: hci_serdev: Fix use-after-free in hci_uart_unregister_device()`).
+- Fix: `roles/power_management/files/xps13-9310-wireless.sleep` skips `modprobe -r hci_uart` on kernels `7.3.7`-`7.3.9` and guards `post` `modprobe` calls with `[ ! -d /sys/module/... ]`. Added `tests/test_xps13_wireless_sleep.sh`.
+- Verified: `bash tests/test_xps13_wireless_sleep.sh` (`ALL TESTS PASSED`, shellcheck clean on hook and test), `ansible-playbook main.yml --syntax-check`.
+
 ## 2026-12-27: OpenBot 0.96.8 -> 0.96.9 (same-day update)
 - Updated OpenBot from `0.96.8` to `0.96.9` via the idle-gated `openbot-update-request` same-day path (`openbot-update --check` reports `UP_TO_DATE: openbot 0.96.9`; `packages.txt` addition of `bzip2` reviewed and merged earlier as `29c3dad`).
 - Bumped `openbot_version` to `"0.96.9"` and `openbot_appimage_sha256` to `e3d97a2d3cef79a6b73ebbac0f8485f74265279ebaee59229bd0c93e069fde61` in `roles/openbot/defaults/main.yml`.
