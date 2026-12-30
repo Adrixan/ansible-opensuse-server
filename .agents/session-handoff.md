@@ -1080,3 +1080,9 @@
 - Open (Peter): trigger the library box's index from its own LAN (htpc is the only host there, asleep part of the day).
 - Seen, not changed: `aniworld.service.j2` renders `[Unit]` onto the comment line above it, so systemd ignores Description, Wants and After.
 - Merge 1659a0c wrongly reverted the lease fix of 16a94a0 (the branch ref moved under a worktree with older files); restored right after. The installed lease tool was never affected. Check `git status` for foreign files before `git commit` in a worktree.
+
+## 2026-12-30: Docker IPv4 forwarding persistence (fix/docker-ip-forward)
+- Fault: containers on the primary workstation lost all routed IPv4 egress (ICMP, HTTPS, DNS) while `docker` and `firewalld` stayed active.
+- Cause: `net.ipv4.ip_forward` was reset from `1` to `0` when `sysctl --system` ran on 2026-12-29 after adding `/etc/sysctl.d/99-zram.conf`, re-applying YaST's `/etc/sysctl.d/70-yast.conf` (`net.ipv4.ip_forward = 0`) while `dockerd` remained running. RPM updates touching `/usr/lib/sysctl.d/*` also trigger `/usr/lib/systemd/systemd-sysctl` with the same effect.
+- Fix: added `roles/docker/files/90-docker.conf` (`net.ipv4.ip_forward = 1`; IPv6 forwarding left `0`) deployed to `/etc/sysctl.d/90-docker.conf` and applied live via `/usr/lib/systemd/systemd-sysctl /etc/sysctl.d/90-docker.conf` when changed or live value differs from `1`. No `docker` or `firewalld` restart, no firewall change.
+- Verified: `--syntax-check`, `--check` (`changed=1`), live run 1 (`changed=2`), live run 2 (`changed=0`). `sysctl --system` and `systemd-sysctl` kept `net.ipv4.ip_forward = 1` and `net.ipv6.conf.all.forwarding = 0`. Default bridge and user-defined bridge probes passed (`ping`, `nslookup`, HTTPS to `1.1.1.1`). No permanent containers exist on the primary workstation.
