@@ -12,6 +12,35 @@
     append: true
   loop: "{{ docker_users }}"
 
+- name: Deploy persistent sysctl drop-in for Docker IPv4 forwarding
+  ansible.builtin.copy:
+    src: 90-docker.conf
+    dest: /etc/sysctl.d/90-docker.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: docker_sysctl_conf
+
+- name: Check live net.ipv4.ip_forward setting
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/sysctl
+      - -n
+      - net.ipv4.ip_forward
+  register: docker_ip_forward_live
+  changed_when: false
+  check_mode: false
+
+- name: Apply Docker IPv4 forwarding sysctl drop-in
+  ansible.builtin.command:
+    argv:
+      - /usr/lib/systemd/systemd-sysctl
+      - /etc/sysctl.d/90-docker.conf
+  when:
+    - not ansible_check_mode
+    - docker_sysctl_conf.changed or (docker_ip_forward_live.stdout | trim) != '1'
+  changed_when: true
+
 - name: Enable and start docker service
   ansible.builtin.systemd:
     name: docker
