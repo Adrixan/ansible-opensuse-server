@@ -3,7 +3,7 @@
 ## 2027-01-01: new role `wet_pixels` (Wet Pixels skill software)
 - Role, flag `enable_wet_pixels` and include added; it installs Pillow, Godot 4.8 and `xvfb-run`, checks the yadm-tracked skill `pixel` and renders a lit sprite. CVE-2026-110734, -110735 and -110736 affect Godot through 4.7.2; the 4.8 sources contain the bounds checks.
 - Cause of hanging captures: the 8-bit default screen of `xvfb-run` (see `AGENTS.md`).
-- Verified on the primary workstation: `--syntax-check`, `--check`, live run, second live run `changed=0`.
+- Verified on the primary and the standby workstation: `--check`, live run with lit smoke render, second live run `changed=0`.
 - Open: Web export templates for HTML export are not installed.
 
 ## 2027-01-01: OpenBot 0.98.1 -> 0.99.0 (same-day update)
