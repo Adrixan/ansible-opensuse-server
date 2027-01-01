@@ -98,3 +98,25 @@ media_ingest_delete_hc_url: ""           # Healthchecks ping URL (from the contr
 media_ingest_delete_dlna_reindex_url: ""
 media_ingest_delete_dlna_min_hours: 2
 media_ingest_delete_memory_max: 300M
+
+# ---- photo-sync: OneDrive photo archive -> FRITZ!Box FTPS + family dashboard feed (Peter, 2027-01-01) ----
+# OneDrive (Mediathek/photos) is the master. FRITZ!Box follows with server-side moves (by QuickXorHash), 30-day
+# dated trash inside MEDIABACKUP/.photos-trash, and a large-deletion guard. Sorted images only are rendered to
+# reduced (<=1920 px), metadata-stripped JPEGs for the family dashboard Syncthing feed.
+media_ingest_photo_sync_enabled: false
+media_ingest_photo_sync_paused: false
+media_ingest_photo_sync_od_path: "{{ media_ingest_dest }}/photos"
+media_ingest_photo_sync_ftps_path: "{{ (media_ingest_ftps_dest ~ '/photos') if media_ingest_ftps_dest | length > 0 else 'photos' }}"
+media_ingest_photo_sync_ftps_trash: "{{ (media_ingest_ftps_dest ~ '/.photos-trash') if media_ingest_ftps_dest | length > 0 else '.photos-trash' }}"
+media_ingest_photo_sync_schedule: "*:15/30"
+media_ingest_photo_sync_trash_days: 30
+media_ingest_photo_sync_max_delete_files: 100
+media_ingest_photo_sync_max_delete_pct: 10
+media_ingest_photo_sync_max_delete_gb: 10
+media_ingest_photo_sync_dashboard_dir: /var/cache/photo-sync/dashboard
+media_ingest_photo_sync_dashboard_size: 1920
+media_ingest_photo_sync_dashboard_quality: 85
+media_ingest_photo_sync_unsorted_dir: _Unsortiert
+media_ingest_photo_sync_timeout: 12h
+media_ingest_photo_sync_memory_max: 1500M
+media_ingest_photo_sync_hc_url: ""

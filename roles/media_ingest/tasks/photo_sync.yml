@@ -1,0 +1,83 @@
+---
+# photo-sync (defaults/main.yml, files/photo-sync): mirror OneDrive photos to FRITZ!Box FTPS and dashboard feed.
+- name: Check the photo-sync settings
+  ansible.builtin.assert:
+    that:
+      - media_ingest_photo_sync_od_path is match('^[^/:][^:]*$')
+      - media_ingest_photo_sync_ftps_path is match('^[^/:][^:]*$')
+      - media_ingest_photo_sync_ftps_trash is match('^[^/:][^:]*$')
+      - media_ingest_photo_sync_ftps_trash != media_ingest_photo_sync_ftps_path
+      - not media_ingest_photo_sync_ftps_trash.startswith(media_ingest_ftps_dest ~ '/')
+        or media_ingest_photo_sync_ftps_trash[(media_ingest_ftps_dest | length) + 1:] is match('^\\.')
+      - media_ingest_photo_sync_trash_days | int >= 1
+      - media_ingest_photo_sync_max_delete_files | int >= 1
+      - media_ingest_photo_sync_dashboard_dir == '' or media_ingest_photo_sync_dashboard_dir is match('^/')
+    fail_msg: >-
+      photo-sync needs relative OneDrive/FTPS paths, a dot-folder FTPS trash inside the FTPS dest, positive
+      trash/delete thresholds, and an absolute or empty dashboard directory
+
+- name: Create photo-sync state and dashboard cache directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ media_ingest_user }}"
+    group: "{{ media_ingest_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/lib/photo-sync, mode: '0700' }
+    - { path: /var/cache/photo-sync, mode: '0750' }
+
+- name: Create the photo-sync dashboard folder
+  ansible.builtin.file:
+    path: "{{ media_ingest_photo_sync_dashboard_dir }}"
+    state: directory
+    owner: "{{ media_ingest_user }}"
+    group: "{{ media_ingest_group }}"
+    mode: '0750'
+  when: media_ingest_photo_sync_dashboard_dir | length > 0
+
+- name: Write the photo-sync settings
+  ansible.builtin.template:
+    src: photo-sync.conf.j2
+    dest: /etc/media-ingest/photo-sync.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Write the photo-sync Healthchecks ping URL (root only, read by systemd)
+  ansible.builtin.copy:
+    dest: /etc/media-ingest/photo-sync-hc.env
+    owner: root
+    group: root
+    mode: '0600'
+    content: "HC_URL={{ media_ingest_photo_sync_hc_url }}\n"
+  no_log: true
+  when: media_ingest_photo_sync_hc_url | length > 0
+
+- name: Install photo-sync
+  ansible.builtin.copy:
+    src: photo-sync
+    dest: /usr/local/bin/photo-sync
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the photo-sync units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [photo-sync.service, photo-sync.timer]
+  notify: Reload systemd for media-ingest
+
+- name: Apply a pending systemd reload for photo-sync
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the photo-sync timer
+  ansible.builtin.systemd_service:
+    name: photo-sync.timer
+    enabled: "{{ not (media_ingest_photo_sync_paused | bool) }}"
+    state: "{{ 'stopped' if media_ingest_photo_sync_paused | bool else 'started' }}"
+  when: not ansible_check_mode

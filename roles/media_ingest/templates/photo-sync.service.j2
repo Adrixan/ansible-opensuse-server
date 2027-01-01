@@ -1,0 +1,57 @@
+# {{ ansible_managed }}
+# One photo-sync run as {{ media_ingest_user }}: mirrors {{ media_ingest_remote }}:{{ media_ingest_photo_sync_od_path }}
+# to FRITZ!Box FTPS (30-day trash, delete guard) and refreshes the reduced family dashboard feed.
+[Unit]
+Description=Mirror shared OneDrive photos to FRITZ!Box FTPS and dashboard feed
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ media_ingest_user }}
+Group={{ media_ingest_group }}
+UMask=0022
+EnvironmentFile=/etc/media-ingest/photo-sync.conf
+EnvironmentFile=-/etc/media-ingest/photo-sync-hc.env
+{% if media_ingest_ftps_enabled | bool %}
+EnvironmentFile=/etc/media-ingest/ftps.env
+LoadCredential=ftps-password:/etc/media-ingest/ftps-password
+{% endif %}
+Environment=HOME={{ media_ingest_home }}
+ExecStart=/usr/local/bin/photo-sync
+TimeoutStartSec={{ media_ingest_photo_sync_timeout }}
+StateDirectory=photo-sync
+StateDirectoryMode=0700
+CacheDirectory=photo-sync
+CacheDirectoryMode=0750
+MemoryMax={{ media_ingest_photo_sync_memory_max }}
+CPUQuota={{ media_ingest_cpu_quota }}
+Nice=10
+IOSchedulingClass=idle
+
+# Sandbox: read-only system; /home is an empty tmpfs with only the rclone config bound in
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths={{ media_ingest_config_dir }}
+InaccessiblePaths=-/run/user
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

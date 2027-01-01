@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Mirror shared OneDrive photos to FRITZ!Box FTPS and dashboard feed ({{ media_ingest_photo_sync_schedule }})
+
+[Timer]
+OnCalendar={{ media_ingest_photo_sync_schedule }}
+RandomizedDelaySec=60
+Persistent=false
+
+[Install]
+WantedBy=timers.target

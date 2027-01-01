@@ -1,0 +1,765 @@
+#!/usr/bin/python3 -I
+# Managed by Ansible (role media_ingest), changes are overwritten.
+"""photo-sync: mirror the shared OneDrive photo archive to FRITZ!Box FTPS and feed the family dashboard.
+
+OneDrive (PHOTO_SYNC_REMOTE:PHOTO_SYNC_OD_PATH) is the master:
+  1. Lists OneDrive (with QuickXorHash) and FTPS (size); refuses to delete anything if OneDrive is unreachable or
+     unexpectedly empty while FTPS still has files.
+  2. Server-side moves on FTPS: if a file disappeared from an old path on OneDrive and appeared at a new path with
+     the same QuickXorHash and size (recorded in state.json), renames it on FTPS without downloading or trashing.
+  3. Uploads new or changed files from OneDrive to FTPS (resumable explicit-TLS curl with UTF-8 announced, partial
+     suffix, settle+readback on resume, size verification). Replaced files are moved to dated trash first.
+  4. Moves files removed from OneDrive into PHOTO_SYNC_FTPS_TRASH/<YYYY-MM-DD>/ (30-day retention, purged daily).
+     Unusually large deletion batches (exceeding file count, percentage, or GB thresholds) stop deletions and alert
+     via Healthchecks; override once with PHOTO_SYNC_ALLOW_DELETE=<fingerprint>.
+  5. Feeds PHOTO_SYNC_DASHBOARD_DIR with reduced (max 1920 px), sRGB, metadata-stripped JPEGs of sorted photos only
+     (never _Unsortiert, never Videos, never just4me, never non-images).
+
+Usage: photo-sync [--dry-run] [--skip-ftps] [--skip-dashboard] [--local-seed DIR]
+Exit codes: 0 ok, 1 errors or delete-guard tripped (pinged to Healthchecks as fail), 2 bad settings.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+PARTIAL_SUFFIX = ".photo-sync-partial"
+IGNORED_SUFFIXES = (PARTIAL_SUFFIX, ".media-ingest-partial", ".partial", ".part", ".tmp")
+IGNORED_NAMES = {"thumbs.db", "thumbs.db:encryptable", "desktop.ini", ".ds_store"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}
+STIGNORE_CONTENT = (
+    "// Family dashboard (m11x photo-sync): only stripped JPEGs leave this device,\n"
+    "// never the private folder. First match wins.\n"
+    "(?i)/just4me\n"
+    "!(?i)*.jpg\n"
+    "!(?i)*.jpeg\n"
+    "*\n"
+)
+
+
+class Unavailable(Exception):
+    """A store could not be reached or listed."""
+
+
+def env(name: str, default: str | None = None) -> str:
+    val = os.environ.get(name, default)
+    if val is None:
+        print(f"photo-sync: {name} is not set", file=sys.stderr)
+        sys.exit(2)
+    return val
+
+
+def now() -> dt.datetime:
+    fixed = os.environ.get("PHOTO_SYNC_NOW")
+    return dt.datetime.fromisoformat(fixed) if fixed else dt.datetime.now().astimezone().replace(microsecond=0)
+
+
+def tail(text: str, n: int = 400) -> str:
+    return " ".join(text.split())[-n:]
+
+
+def urlenc(path: str) -> str:
+    out = []
+    for b in path.encode("utf-8"):
+        c = chr(b)
+        if ("A" <= c <= "Z") or ("a" <= c <= "z") or ("0" <= c <= "9") or c in "._~/-":
+            out.append(c)
+        else:
+            out.append(f"%{b:02X}")
+    return "".join(out)
+
+
+def is_ignored_path(rel: str) -> bool:
+    parts = rel.split("/")
+    if any(not p or p.startswith(".") for p in parts):
+        return True
+    name = parts[-1].lower()
+    if name in IGNORED_NAMES or any(name.endswith(s) for s in IGNORED_SUFFIXES):
+        return True
+    return False
+
+
+def is_dashboard_eligible(rel: str, unsorted_dir: str) -> bool:
+    if is_ignored_path(rel):
+        return False
+    parts = rel.split("/")
+    if unsorted_dir and parts[0].casefold() == unsorted_dir.casefold():
+        return False
+    if any("just4me" in p.casefold() for p in parts):
+        return False
+    if any(p.casefold() == "videos" for p in parts[:-1]):
+        return False
+    ext = Path(parts[-1]).suffix.lower()
+    return ext in IMAGE_EXTS
+
+
+def dashboard_out_rel(rel: str) -> str:
+    ext = Path(rel).suffix.lower()
+    return rel if ext in (".jpg", ".jpeg") else f"{rel}.jpg"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def render_dashboard_jpeg(src: Path, dst: Path, max_size: int, quality: int, work_dir: Path) -> bool:
+    """Resize to <=max_size, auto-orient, convert to sRGB, strip all metadata, write atomically."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".photo-sync.{os.getpid()}.{dst.name}.tmp")
+    src_to_open = src
+    conv_tmp: Path | None = None
+    try:
+        try:
+            im = Image.open(src_to_open)
+            im.load()
+        except Exception:
+            if shutil.which("magick"):
+                conv_tmp = work_dir / f"conv-{os.getpid()}.png"
+                r = subprocess.run(
+                    ["magick", str(src), "-auto-orient", "-colorspace", "sRGB", str(conv_tmp)],
+                    capture_output=True, text=True, timeout=120,
+                )
+                if r.returncode != 0 or not conv_tmp.is_file():
+                    return False
+                im = Image.open(conv_tmp)
+                im.load()
+            else:
+                return False
+        with im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                bg = Image.new("RGB", im.size, (18, 18, 18))
+                rgba = im.convert("RGBA")
+                bg.paste(rgba, mask=rgba.split()[-1])
+                im = bg
+            elif im.mode != "RGB":
+                im = im.convert("RGB")
+            im.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+            # Re-create clean pixel buffer so zero EXIF/XMP/IPTC/ICC metadata can survive.
+            clean = Image.new("RGB", im.size)
+            clean.paste(im)
+            clean.save(tmp, format="JPEG", quality=quality, optimize=True)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+        return True
+    except Exception:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        return False
+    finally:
+        if conv_tmp and conv_tmp.exists():
+            conv_tmp.unlink(missing_ok=True)
+
+
+class FtpsCurl:
+    """Resumable explicit-TLS FTPS uploader using curl (same FRITZ!Box workarounds as media-ingest)."""
+
+    def __init__(self, host: str, port: int, user: str, pw_file: Path, ca_cert: str, work: Path):
+        self.url = f"ftp://{host}:{port}"
+        self.work = work
+        self.tries = int(os.environ.get("PHOTO_SYNC_FTPS_TRIES", "60"))
+        self.retry_sleep = float(os.environ.get("PHOTO_SYNC_FTPS_RETRY_SLEEP", "20"))
+        self.max_time = int(os.environ.get("PHOTO_SYNC_FTPS_MAX_TIME", "90"))
+        self.settle = float(os.environ.get("PHOTO_SYNC_FTPS_SETTLE", "120"))
+        pw = pw_file.read_text().rstrip("\r\n")
+        esc_u = user.replace("\\", "\\\\").replace('"', '\\"')
+        esc_p = pw.replace("\\", "\\\\").replace('"', '\\"')
+        self.cfg = work / "curl.cfg"
+        fd = os.open(self.cfg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f'user = "{esc_u}:{esc_p}"\n')
+        self.base = [
+            "curl", "-K", str(self.cfg), "--globoff", "--ssl-reqd", "--ftp-pasv",
+            "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "20",
+            "-sS", "-Q", "*OPTS UTF8 ON",
+        ]
+        if ca_cert:
+            self.base += ["--cacert", ca_cert]
+
+    def _pause(self, rc: int) -> None:
+        time.sleep(2 if rc == 28 else self.retry_sleep)
+
+    def size(self, rp: str) -> int | None:
+        for _ in range(5):
+            r = subprocess.run([*self.base, "-I", f"{self.url}/{urlenc(rp)}"], capture_output=True, text=True, timeout=60)
+            if r.returncode == 0:
+                m = re.search(r"(?im)^Content-Length:\s*(\d+)", r.stdout)
+                return int(m.group(1)) if m else 0
+            if r.returncode in (9, 19, 78):
+                return None
+            time.sleep(self.retry_sleep)
+        raise Unavailable(f"FTPS size failed for {rp}")
+
+    def cmd(self, *cmds: str) -> bool:
+        args = []
+        for c in cmds:
+            args += ["-Q", c]
+        for _ in range(5):
+            r = subprocess.run([*self.base, *args, "-o", "/dev/null", f"{self.url}/"], capture_output=True, text=True, timeout=60)
+            if r.returncode == 0:
+                return True
+            time.sleep(self.retry_sleep)
+        return False
+
+    def put(self, local_file: Path, remote_path: str) -> tuple[bool, str]:
+        if "\r" in remote_path or "\n" in remote_path:
+            return False, "line break in path"
+        expected = local_file.stat().st_size
+        part = remote_path + PARTIAL_SUFFIX
+        resumed = False
+        cur = self.size(part)
+        if cur is not None:
+            resumed = True
+            if cur > expected:
+                if not self.cmd(f"DELE {part}"):
+                    return False, "could not remove oversized partial"
+                resumed = False
+        for attempt in range(1, self.tries + 1):
+            r = subprocess.run(
+                [*self.base, "--max-time", str(self.max_time), "--ftp-create-dirs", "-C", "-",
+                 "-T", str(local_file), f"{self.url}/{urlenc(part)}"],
+                capture_output=True, text=True, timeout=self.max_time + 60,
+            )
+            if r.returncode == 0:
+                break
+            resumed = True
+            if r.returncode != 28:
+                c = self.size(part)
+                if c is not None and c > expected:
+                    break
+            self._pause(r.returncode)
+        cur = self.size(part)
+        if cur is not None and cur > expected:
+            self.cmd(f"DELE {part}")
+            return False, f"partial grew beyond local size ({cur} > {expected})"
+        if cur != expected:
+            return False, f"incomplete upload ({cur} of {expected} bytes)"
+        if resumed:
+            if self.settle > 0:
+                time.sleep(self.settle)
+            cur2 = self.size(part)
+            if cur2 != expected:
+                self.cmd(f"DELE {part}")
+                return False, f"size changed during settle ({cur2} != {expected})"
+            rb = self.work / "readback"
+            rb.unlink(missing_ok=True)
+            r = subprocess.run(
+                [*self.base, "--max-time", str(max(self.max_time * 4, 300)), "-o", str(rb),
+                 f"{self.url}/{urlenc(part)}"],
+                capture_output=True, text=True, timeout=max(self.max_time * 4, 300) + 60,
+            )
+            if r.returncode != 0 or not rb.is_file() or sha256_file(rb) != sha256_file(local_file):
+                rb.unlink(missing_ok=True)
+                self.cmd(f"DELE {part}")
+                return False, "resumed upload readback mismatch"
+            rb.unlink(missing_ok=True)
+        if not self.cmd(f"RNFR {part}", f"RNTO {remote_path}"):
+            return False, "rename from partial failed"
+        final_size = self.size(remote_path)
+        if final_size != expected:
+            return False, f"final size mismatch ({final_size} != {expected})"
+        return True, "ok"
+
+
+class PhotoSync:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.t = now()
+        self.state_dir = Path(env("PHOTO_SYNC_STATE"))
+        self.cache_dir = Path(env("PHOTO_SYNC_CACHE"))
+        self.od_config = env("PHOTO_SYNC_CONFIG")
+        self.od_remote = env("PHOTO_SYNC_REMOTE", "media")
+        self.od_path = env("PHOTO_SYNC_OD_PATH", "Mediathek/photos").rstrip("/")
+        self.ftps_enabled = env("PHOTO_SYNC_FTPS_ENABLED", "false") == "true" and not args.skip_ftps
+        self.ftps_path = env("PHOTO_SYNC_FTPS_PATH", "MEDIABACKUP/photos").rstrip("/")
+        self.ftps_trash = env("PHOTO_SYNC_FTPS_TRASH", "MEDIABACKUP/.photos-trash").rstrip("/")
+        self.ftps_ca = os.environ.get("PHOTO_SYNC_FTPS_CA", "")
+        self.trash_days = int(env("PHOTO_SYNC_TRASH_DAYS", "30"))
+        self.max_del_files = int(env("PHOTO_SYNC_MAX_DELETE_FILES", "100"))
+        self.max_del_pct = float(env("PHOTO_SYNC_MAX_DELETE_PCT", "10"))
+        self.max_del_gb = float(env("PHOTO_SYNC_MAX_DELETE_GB", "10"))
+        dash = os.environ.get("PHOTO_SYNC_DASHBOARD_DIR", "")
+        self.dash_dir = Path(dash) if dash and not args.skip_dashboard else None
+        self.dash_size = int(env("PHOTO_SYNC_DASHBOARD_SIZE", "1920"))
+        self.dash_quality = int(env("PHOTO_SYNC_DASHBOARD_QUALITY", "85"))
+        self.unsorted_dir = env("PHOTO_SYNC_UNSORTED_DIR", "_Unsortiert")
+        self.local_seed = Path(args.local_seed) if args.local_seed else None
+
+        self.state_path = self.state_dir / "state.json"
+        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+        self.state.setdefault("ftps_meta", {})
+        self.state.setdefault("dashboard", {})
+        self.problems: list[str] = []
+        self.stats = {
+            "od_files": 0, "ftps_moved": 0, "ftps_uploaded": 0, "ftps_trashed": 0,
+            "ftps_purged_days": 0, "dash_rendered": 0, "dash_removed": 0,
+        }
+        self.rclone_cache = str(self.cache_dir / "rclone")
+        self.od_rclone_args = [
+            "--config", self.od_config, "--cache-dir", self.rclone_cache,
+            "--tpslimit", "4", "--retries", "3", "--low-level-retries", "10",
+        ]
+        self.ftps_remote: str | None = None
+        self.ftps_rclone_args: list[str] = []
+        self.ftps_curl: FtpsCurl | None = None
+
+    def log(self, msg: str) -> None:
+        print(f"photo-sync: {msg}", flush=True)
+
+    def save_state(self) -> None:
+        if self.args.dry_run:
+            return
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, indent=1, sort_keys=True))
+        os.replace(tmp, self.state_path)
+
+    def init_ftps(self, work: Path) -> bool:
+        if not self.ftps_enabled:
+            return False
+        test_remote = os.environ.get("PHOTO_SYNC_FTPS_REMOTE")
+        if test_remote:
+            self.ftps_remote = test_remote
+            self.ftps_rclone_args = ["--config", os.environ.get("PHOTO_SYNC_FTPS_CONFIG", "/dev/null"),
+                                     "--cache-dir", self.rclone_cache]
+            return True
+        host = os.environ.get("MEDIA_INGEST_FTPS_HOST")
+        port = int(os.environ.get("MEDIA_INGEST_FTPS_PORT", "21"))
+        user = os.environ.get("MEDIA_INGEST_FTPS_USER")
+        pw_file = Path(os.environ.get("CREDENTIALS_DIRECTORY", "/nonexistent")) / "ftps-password"
+        if not (host and user and pw_file.is_file()):
+            self.problems.append("FTPS enabled but credentials missing")
+            return False
+        obs = subprocess.run(["rclone", "obscure", "-"], input=pw_file.read_text(), capture_output=True, text=True)
+        if obs.returncode != 0:
+            self.problems.append("rclone obscure failed for FTPS password")
+            return False
+        os.environ.update({
+            "RCLONE_CONFIG_PHOTOSYNCFTPS_TYPE": "ftp",
+            "RCLONE_CONFIG_PHOTOSYNCFTPS_HOST": host,
+            "RCLONE_CONFIG_PHOTOSYNCFTPS_PORT": str(port),
+            "RCLONE_CONFIG_PHOTOSYNCFTPS_USER": user,
+            "RCLONE_CONFIG_PHOTOSYNCFTPS_EXPLICIT_TLS": "true",
+            "RCLONE_CONFIG_PHOTOSYNCFTPS_CONCURRENCY": os.environ.get("MEDIA_INGEST_FTPS_CONCURRENCY", "2"),
+            "RCLONE_CONFIG_PHOTOSYNCFTPS_PASS": obs.stdout.strip(),
+        })
+        self.ftps_remote = "photosyncftps"
+        self.ftps_rclone_args = ["--config", "/dev/null", "--cache-dir", self.rclone_cache,
+                                 "--retries", "3", "--low-level-retries", "10"]
+        if self.ftps_ca:
+            self.ftps_rclone_args += ["--ca-cert", self.ftps_ca]
+        self.ftps_curl = FtpsCurl(host, port, user, pw_file, self.ftps_ca, work)
+        return True
+
+    def rclone(self, args: list[str], *cmd: str, timeout: int = 1800) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(["rclone", *args, *cmd], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            return subprocess.CompletedProcess(e.cmd, 124, "", f"timeout after {timeout}s")
+
+    def list_onedrive(self) -> dict[str, dict]:
+        p = self.rclone(
+            self.od_rclone_args, "lsjson", "-R", "--files-only", "--hash", "--hash-type", "quickxor",
+            "--no-mimetype", "--exclude", ".*/**", f"{self.od_remote}:{self.od_path}",
+        )
+        if p.returncode != 0:
+            raise Unavailable(f"OneDrive list failed: {tail(p.stderr)}")
+        out = {}
+        for e in json.loads(p.stdout or "[]"):
+            rel = e["Path"]
+            if is_ignored_path(rel):
+                continue
+            hashes = e.get("Hashes") or {}
+            qxh = hashes.get("quickxor") or hashes.get("QuickXorHash") or ""
+            # For local test remotes without quickxor, fall back to sha1/md5/size+mtime
+            if not qxh:
+                qxh = hashes.get("sha1") or hashes.get("md5") or f"sz:{e['Size']}:{e.get('ModTime', '')}"
+            out[rel] = {"size": int(e["Size"]), "hash": qxh, "mtime": e.get("ModTime", "")}
+        return out
+
+    def list_ftps(self) -> dict[str, int]:
+        assert self.ftps_remote is not None
+        p = self.rclone(
+            self.ftps_rclone_args, "lsjson", "-R", "--files-only", "--no-modtime", "--no-mimetype",
+            "--exclude", ".*/**", f"{self.ftps_remote}:{self.ftps_path}",
+        )
+        if p.returncode == 3:
+            return {}
+        if p.returncode != 0:
+            # FTP servers often answer 501/550 "No such directory" with exit 1/9 instead of 3 on first run.
+            # Confirm the parent directory IS reachable and simply lacks the child folder before treating as empty.
+            if "/" in self.ftps_path:
+                parent, child = self.ftps_path.rsplit("/", 1)
+                chk = self.rclone(self.ftps_rclone_args, "lsf", "--dirs-only", f"{self.ftps_remote}:{parent}")
+                if chk.returncode == 0 and f"{child}/" not in chk.stdout.splitlines():
+                    return {}
+            raise Unavailable(f"FTPS list failed: {tail(p.stderr)}")
+        out = {}
+        for e in json.loads(p.stdout or "[]"):
+            rel = e["Path"]
+            if is_ignored_path(rel):
+                continue
+            out[rel] = int(e["Size"])
+        return out
+
+    def download_od(self, rel: str, dst: Path) -> bool:
+        if self.local_seed:
+            cand = self.local_seed / rel
+            if cand.is_file():
+                shutil.copy2(cand, dst)
+                return True
+        p = self.rclone(self.od_rclone_args, "copyto", f"{self.od_remote}:{self.od_path}/{rel}", str(dst), timeout=3600)
+        return p.returncode == 0 and dst.is_file()
+
+    def upload_ftps(self, local_file: Path, rel: str) -> tuple[bool, str]:
+        if self.ftps_curl is not None:
+            return self.ftps_curl.put(local_file, f"{self.ftps_path}/{rel}")
+        assert self.ftps_remote is not None
+        p = self.rclone(self.ftps_rclone_args, "copyto", str(local_file), f"{self.ftps_remote}:{self.ftps_path}/{rel}")
+        return (True, "ok") if p.returncode == 0 else (False, tail(p.stderr))
+
+    def move_ftps(self, old_rel: str, new_rel: str) -> bool:
+        assert self.ftps_remote is not None
+        p = self.rclone(
+            self.ftps_rclone_args, "moveto",
+            f"{self.ftps_remote}:{self.ftps_path}/{old_rel}",
+            f"{self.ftps_remote}:{self.ftps_path}/{new_rel}",
+        )
+        return p.returncode == 0
+
+    def trash_ftps(self, rel: str, day: str, sub: str = "") -> bool:
+        assert self.ftps_remote is not None
+        prefix = f"{self.ftps_trash}/{day}" + (f"/{sub}" if sub else "")
+        p = self.rclone(
+            self.ftps_rclone_args, "moveto",
+            f"{self.ftps_remote}:{self.ftps_path}/{rel}",
+            f"{self.ftps_remote}:{prefix}/{rel}",
+        )
+        return p.returncode == 0
+
+    def purge_trash(self) -> None:
+        assert self.ftps_remote is not None
+        today = self.t.date()
+        if self.state.get("purged") == today.isoformat():
+            return
+        p = self.rclone(self.ftps_rclone_args, "lsf", "--dirs-only", f"{self.ftps_remote}:{self.ftps_trash}")
+        if p.returncode != 0:
+            return
+        for entry in p.stdout.splitlines():
+            name = entry.strip().rstrip("/")
+            try:
+                age = (today - dt.date.fromisoformat(name)).days
+            except ValueError:
+                continue
+            if age > self.trash_days:
+                if self.args.dry_run:
+                    self.log(f"dry-run purge trash {name}")
+                    continue
+                r = self.rclone(self.ftps_rclone_args, "purge", f"{self.ftps_remote}:{self.ftps_trash}/{name}")
+                if r.returncode == 0:
+                    self.stats["ftps_purged_days"] += 1
+                    self.log(f"purged trash day {name}")
+        self.state["purged"] = today.isoformat()
+
+    def ensure_dashboard_stignore(self) -> None:
+        if not self.dash_dir:
+            return
+        self.dash_dir.mkdir(parents=True, exist_ok=True)
+        sti = self.dash_dir / ".stignore"
+        if not sti.exists() or sti.read_text() != STIGNORE_CONTENT:
+            sti.write_text(STIGNORE_CONTENT)
+
+    def sync_ftps(self, od_files: dict[str, dict], work: Path) -> set[str]:
+        """Mirror OneDrive -> FTPS; returns set of rels whose dashboard copy was already updated."""
+        rendered_here: set[str] = set()
+        ftps_files = self.list_ftps()
+        if not od_files and ftps_files:
+            self.problems.append(f"Safety guard: OneDrive listed 0 files while FTPS has {len(ftps_files)}; aborted")
+            return rendered_here
+
+        ftps_meta: dict[str, dict] = self.state["ftps_meta"]
+        day = self.t.date().isoformat()
+
+        # Seed ftps_meta for files already matching size on both sides (e.g. uploaded directly by htpc)
+        for rel, info in od_files.items():
+            if rel in ftps_files and ftps_files[rel] == info["size"] and rel not in ftps_meta:
+                ftps_meta[rel] = {"size": info["size"], "hash": info["hash"]}
+
+        # 1. Server-side move detection (same QuickXorHash + size, old path absent from OneDrive)
+        removed_on_od = sorted(set(ftps_files) - set(od_files))
+        missing_on_ftps = sorted(set(od_files) - set(ftps_files))
+        by_hash: dict[tuple[str, int], list[str]] = {}
+        for old in removed_on_od:
+            meta = ftps_meta.get(old)
+            if meta and meta.get("hash") and meta.get("size") == ftps_files[old]:
+                by_hash.setdefault((meta["hash"], meta["size"]), []).append(old)
+
+        moved_from: set[str] = set()
+        for new in list(missing_on_ftps):
+            info = od_files[new]
+            cands = by_hash.get((info["hash"], info["size"]))
+            if not cands:
+                continue
+            old = cands.pop(0)
+            if self.args.dry_run:
+                self.log(f"dry-run move FTPS: {old} -> {new}")
+                moved_from.add(old)
+                ftps_files[new] = info["size"]
+                del ftps_files[old]
+                self.stats["ftps_moved"] += 1
+                continue
+            if self.move_ftps(old, new):
+                self.log(f"moved FTPS: {old} -> {new}")
+                moved_from.add(old)
+                ftps_files[new] = info["size"]
+                del ftps_files[old]
+                ftps_meta[new] = {"size": info["size"], "hash": info["hash"]}
+                ftps_meta.pop(old, None)
+                self.stats["ftps_moved"] += 1
+            else:
+                self.log(f"FTPS move failed ({old} -> {new}), will upload normally")
+
+        # 2. Upload new or changed files
+        to_upload = []
+        for rel, info in sorted(od_files.items()):
+            if rel not in ftps_files:
+                to_upload.append((rel, False))
+            elif ftps_files[rel] != info["size"]:
+                to_upload.append((rel, True))
+            elif rel in ftps_meta and ftps_meta[rel].get("hash") and ftps_meta[rel]["hash"] != info["hash"]:
+                to_upload.append((rel, True))
+
+        dl_dir = work / "dl"
+        dl_dir.mkdir(exist_ok=True)
+        uploaded_since_save = 0
+        for rel, is_overwrite in to_upload:
+            info = od_files[rel]
+            if self.args.dry_run:
+                self.log(f"dry-run {'overwrite' if is_overwrite else 'upload'} FTPS: {rel} ({info['size']} B)")
+                self.stats["ftps_uploaded"] += 1
+                continue
+            local_tmp = dl_dir / "current.bin"
+            local_tmp.unlink(missing_ok=True)
+            if not self.download_od(rel, local_tmp):
+                self.problems.append(f"OneDrive download failed: {rel}")
+                continue
+            if local_tmp.stat().st_size != info["size"]:
+                self.problems.append(f"Download size mismatch for {rel}: {local_tmp.stat().st_size} != {info['size']}")
+                local_tmp.unlink(missing_ok=True)
+                continue
+            if is_overwrite:
+                if not self.trash_ftps(rel, day, sub="overwritten"):
+                    self.problems.append(f"FTPS trash before overwrite failed: {rel}")
+                    local_tmp.unlink(missing_ok=True)
+                    continue
+            ok, msg = self.upload_ftps(local_tmp, rel)
+            if ok:
+                ftps_files[rel] = info["size"]
+                ftps_meta[rel] = {"size": info["size"], "hash": info["hash"]}
+                self.stats["ftps_uploaded"] += 1
+                uploaded_since_save += 1
+                # Reuse downloaded file for dashboard if eligible
+                if self.dash_dir and is_dashboard_eligible(rel, self.unsorted_dir):
+                    out_rel = dashboard_out_rel(rel)
+                    out_path = self.dash_dir / out_rel
+                    if not out_path.is_file() or self.state["dashboard"].get(out_rel) != info["hash"]:
+                        if render_dashboard_jpeg(local_tmp, out_path, self.dash_size, self.dash_quality, work):
+                            self.state["dashboard"][out_rel] = info["hash"]
+                            self.stats["dash_rendered"] += 1
+                            rendered_here.add(out_rel)
+                if uploaded_since_save >= 25:
+                    self.save_state()
+                    uploaded_since_save = 0
+            else:
+                self.problems.append(f"FTPS upload failed ({rel}): {msg}")
+            local_tmp.unlink(missing_ok=True)
+
+        # 3. Propagate genuine deletions to 30-day trash (with large-deletion guard)
+        to_delete = sorted(set(ftps_files) - set(od_files))
+        if to_delete:
+            del_count = len(to_delete)
+            del_bytes = sum(ftps_files[p] for p in to_delete)
+            total = max(len(ftps_files), 1)
+            pct = (del_count * 100.0) / total
+            fp = hashlib.sha256("\n".join(to_delete).encode()).hexdigest()[:12]
+            over = (
+                del_count > self.max_del_files
+                or (total >= 50 and pct > self.max_del_pct)
+                or del_bytes > self.max_del_gb * 1e9
+            )
+            if over and os.environ.get("PHOTO_SYNC_ALLOW_DELETE") != fp:
+                self.problems.append(
+                    f"DELETE GUARD: refused to trash {del_count} files ({del_bytes / 1e9:.2f} GB, {pct:.1f}%). "
+                    f"Override once with PHOTO_SYNC_ALLOW_DELETE={fp}"
+                )
+            else:
+                trashed_any = False
+                for rel in to_delete:
+                    if self.args.dry_run:
+                        self.log(f"dry-run trash FTPS: {rel}")
+                        self.stats["ftps_trashed"] += 1
+                        continue
+                    if self.trash_ftps(rel, day):
+                        ftps_meta.pop(rel, None)
+                        self.stats["ftps_trashed"] += 1
+                        trashed_any = True
+                    else:
+                        self.problems.append(f"FTPS trash failed: {rel}")
+                if trashed_any or moved_from:
+                    self.rclone(self.ftps_rclone_args, "rmdirs", "--leave-root", f"{self.ftps_remote}:{self.ftps_path}")
+
+        # Prune stale ftps_meta keys
+        for k in list(ftps_meta):
+            if k not in ftps_files and k not in od_files:
+                del ftps_meta[k]
+
+        self.purge_trash()
+        return rendered_here
+
+    def sync_dashboard(self, od_files: dict[str, dict], work: Path, already: set[str]) -> None:
+        if not self.dash_dir:
+            return
+        self.ensure_dashboard_stignore()
+        dash_state: dict[str, str] = self.state["dashboard"]
+        wanted: dict[str, tuple[str, dict]] = {}
+        for rel, info in od_files.items():
+            if is_dashboard_eligible(rel, self.unsorted_dir):
+                wanted[dashboard_out_rel(rel)] = (rel, info)
+
+        dl_dir = work / "dash-dl"
+        dl_dir.mkdir(exist_ok=True)
+        rendered_since_save = 0
+        for out_rel, (od_rel, info) in sorted(wanted.items()):
+            if out_rel in already:
+                continue
+            out_path = self.dash_dir / out_rel
+            if out_path.is_file() and dash_state.get(out_rel) == info["hash"]:
+                continue
+            if self.args.dry_run:
+                self.log(f"dry-run dashboard render: {out_rel}")
+                self.stats["dash_rendered"] += 1
+                continue
+            tmp_in = dl_dir / f"src{Path(od_rel).suffix.lower()}"
+            tmp_in.unlink(missing_ok=True)
+            if not self.download_od(od_rel, tmp_in):
+                self.problems.append(f"Dashboard download failed: {od_rel}")
+                continue
+            if render_dashboard_jpeg(tmp_in, out_path, self.dash_size, self.dash_quality, work):
+                dash_state[out_rel] = info["hash"]
+                self.stats["dash_rendered"] += 1
+                rendered_since_save += 1
+                if rendered_since_save >= 50:
+                    self.save_state()
+                    rendered_since_save = 0
+            else:
+                self.problems.append(f"Dashboard image render failed: {od_rel}")
+            tmp_in.unlink(missing_ok=True)
+
+        # Remove outputs whose source is gone or moved to unsorted
+        for dp, dn, fn in os.walk(self.dash_dir, topdown=False):
+            rel_dp = os.path.relpath(dp, self.dash_dir)
+            if rel_dp == ".stfolder" or rel_dp.startswith(".stfolder/"):
+                continue
+            for f in fn:
+                if rel_dp == "." and f == ".stignore":
+                    continue
+                if f.startswith(".photo-sync."):
+                    continue
+                out_rel = f if rel_dp == "." else f"{rel_dp}/{f}"
+                if out_rel not in wanted:
+                    if self.args.dry_run:
+                        self.log(f"dry-run dashboard remove: {out_rel}")
+                    else:
+                        (Path(dp) / f).unlink(missing_ok=True)
+                        dash_state.pop(out_rel, None)
+                    self.stats["dash_removed"] += 1
+            if rel_dp != "." and not rel_dp.startswith(".stfolder"):
+                p = Path(dp)
+                try:
+                    if not any(p.iterdir()):
+                        if not self.args.dry_run:
+                            p.rmdir()
+                except OSError:
+                    pass
+        for k in list(dash_state):
+            if k not in wanted:
+                del dash_state[k]
+
+    def ping_hc(self, suffix: str = "", body: str = "") -> None:
+        url = os.environ.get("HC_URL", "")
+        if not url or self.args.dry_run:
+            return
+        try:
+            req = urllib.request.Request(url + suffix, data=body.encode(), method="POST")
+            urllib.request.urlopen(req, timeout=15).read()
+        except OSError as e:
+            self.log(f"healthcheck ping failed: {e}")
+
+    def run(self) -> int:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        with (self.state_dir / "lock").open("w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.log("another photo-sync run is active; exiting")
+                return 0
+            self.ping_hc("/start")
+            work = Path(tempfile.mkdtemp(prefix="run.", dir=str(self.cache_dir)))
+            try:
+                od_files = self.list_onedrive()
+                self.stats["od_files"] = len(od_files)
+                if not od_files and (self.state["ftps_meta"] or self.state["dashboard"]):
+                    raise Unavailable(
+                        "Safety guard: OneDrive listed 0 files while previous state is non-empty; aborted"
+                    )
+                rendered_here: set[str] = set()
+                if self.init_ftps(work):
+                    rendered_here = self.sync_ftps(od_files, work)
+                self.sync_dashboard(od_files, work, rendered_here)
+                self.save_state()
+            except Unavailable as e:
+                self.problems.append(str(e))
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            summary = " ".join(f"{k}={v}" for k, v in self.stats.items())
+            self.log(summary)
+            for p in self.problems:
+                self.log(f"ERROR: {p}")
+            if self.problems:
+                self.ping_hc("/fail", "\n".join(self.problems) + "\n" + summary)
+                return 1
+            self.ping_hc("", summary)
+            return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Mirror OneDrive photos to FRITZ!Box FTPS and dashboard feed.")
+    ap.add_argument("--dry-run", action="store_true", help="plan only; do not write or delete anything")
+    ap.add_argument("--skip-ftps", action="store_true", help="skip FTPS mirror leg")
+    ap.add_argument("--skip-dashboard", action="store_true", help="skip dashboard thumbnail leg")
+    ap.add_argument("--local-seed", default="", help="optional local mirror dir to read files from before OneDrive")
+    return PhotoSync(ap.parse_args()).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

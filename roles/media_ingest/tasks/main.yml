@@ -141,6 +141,7 @@
     block: |
       /etc/media-ingest/ftps-ca.pem r,
       owner /var/cache/media-ingest/** rw,
+      owner /var/cache/photo-sync/** rw,
     state: "{{ 'present' if media_ingest_ftps_enabled | bool else 'absent' }}"
   when: media_ingest_curl_apparmor.stat.exists
   notify: Reload the curl AppArmor profile
@@ -186,3 +187,15 @@
     state: stopped
   failed_when: false
   when: not (media_ingest_delete_enabled | bool) and not ansible_check_mode
+
+- name: Photo archive mirror and dashboard feed (photo-sync)
+  ansible.builtin.include_tasks: photo_sync.yml
+  when: media_ingest_photo_sync_enabled | bool
+
+- name: Stop photo-sync when it is off
+  ansible.builtin.systemd_service:
+    name: photo-sync.timer
+    enabled: false
+    state: stopped
+  failed_when: false
+  when: not (media_ingest_photo_sync_enabled | bool) and not ansible_check_mode
