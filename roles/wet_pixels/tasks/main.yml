@@ -1,0 +1,61 @@
+---
+# Software for the yadm-tracked `pixel` skill (see defaults/main.yml). Updates: zypper via system_update.
+
+- name: Install Pillow, Godot and xvfb-run
+  community.general.zypper:
+    name: "{{ wet_pixels_packages }}"
+    state: present
+  become: true
+
+- name: Look for the pixel skill from the dotfiles
+  ansible.builtin.stat:
+    path: "{{ wet_pixels_skill_dir }}/SKILL.md"
+  register: wet_pixels_skill
+
+- name: Stop when the pixel skill is missing
+  ansible.builtin.assert:
+    that: wet_pixels_skill.stat.exists
+    fail_msg: "{{ wet_pixels_skill_dir }} is missing: sync the dotfiles on this host (yadm-sync-all), then run the role again."
+    quiet: true
+
+- name: Check the toolkit, Pillow and the Godot version
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -B, -m, wet_pixels, doctor, --require-godot]
+    chdir: "{{ wet_pixels_user_home }}"
+  environment:
+    PYTHONPATH: "{{ wet_pixels_skill_dir }}/scripts"
+  become: true
+  become_user: "{{ wet_pixels_user }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Create the smoke-test directory
+  ansible.builtin.file:
+    path: "{{ wet_pixels_smoke_dir }}"
+    state: directory
+    owner: "{{ wet_pixels_user }}"
+    group: "{{ wet_pixels_user }}"
+    mode: '0700'
+  become: true
+  when: not ansible_check_mode
+
+- name: Copy the smoke-test sprite script
+  ansible.builtin.copy:
+    src: smoke.py
+    dest: "{{ wet_pixels_smoke_dir }}/smoke.py"
+    owner: "{{ wet_pixels_user }}"
+    group: "{{ wet_pixels_user }}"
+    mode: '0644'
+  become: true
+  when: not ansible_check_mode
+
+- name: Render a lit sprite with Godot
+  ansible.builtin.command:
+    argv: [timeout, "240", xvfb-run, -a, -s, "{{ wet_pixels_xvfb_args }}", /usr/bin/python3, -B, "{{ wet_pixels_smoke_dir }}/smoke.py"]
+    chdir: "{{ wet_pixels_smoke_dir }}"
+  environment:
+    PYTHONPATH: "{{ wet_pixels_skill_dir }}/scripts"
+  become: true
+  become_user: "{{ wet_pixels_user }}"
+  changed_when: false
+  when: not ansible_check_mode

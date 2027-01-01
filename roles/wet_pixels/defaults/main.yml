@@ -1,0 +1,17 @@
+---
+# Wet Pixels (https://github.com/DeadInternetStudios/wet-pixels): Pillow and Godot for the `pixel` agent skill.
+# The skill files are yadm-tracked (`~/.local/share/skills/pixel`); this role owns the software they need.
+wet_pixels_user: "{{ target_user | default('Adrixan') }}"
+wet_pixels_user_home: "{{ target_user_home | default('/home/' + wet_pixels_user) }}"
+wet_pixels_skill_dir: "{{ wet_pixels_user_home }}/.claude/skills/pixel"
+
+# Godot runs the lit stage, live view and lit captures. Wet Pixels accepts Godot 4.8.x only: when Tumbleweed moves
+# to 4.9, the doctor check below fails until the vendored skill is updated to a release that supports it.
+wet_pixels_packages:
+  - python313-Pillow
+  - godot
+  - xvfb-run  # virtual display for lit captures on hosts without a graphical session
+
+# xvfb-run defaults to an 8-bit screen: Godot then finds no OpenGL and waits forever behind a kdialog error box
+wet_pixels_xvfb_args: "-screen 0 1280x1024x24"
+wet_pixels_smoke_dir: "{{ wet_pixels_user_home }}/.cache/wet-pixels-smoke"
