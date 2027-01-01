@@ -161,6 +161,12 @@
       when: enable_manim | default(false) | bool
       tags: [manim]
 
+    - name: Include wet_pixels role
+      ansible.builtin.include_role:
+        name: wet_pixels
+      when: enable_wet_pixels | default(false) | bool
+      tags: [wet_pixels]
+
     - name: Include syncthing_daemon role
       ansible.builtin.include_role:
         name: syncthing_daemon
