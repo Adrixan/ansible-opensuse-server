@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+# photo-sync settings (role media_ingest); read by photo-sync.service. No secrets here: OneDrive token in
+# PHOTO_SYNC_CONFIG, FTPS login in ftps.env + ftps-password credential, Healthchecks URL in photo-sync-hc.env.
+PHOTO_SYNC_STATE=/var/lib/photo-sync
+PHOTO_SYNC_CACHE=/var/cache/photo-sync
+PHOTO_SYNC_CONFIG={{ (media_ingest_config_dir ~ '/rclone.conf') | quote }}
+PHOTO_SYNC_REMOTE={{ media_ingest_remote | quote }}
+PHOTO_SYNC_OD_PATH={{ media_ingest_photo_sync_od_path | quote }}
+PHOTO_SYNC_FTPS_ENABLED={{ media_ingest_ftps_enabled | bool | lower }}
+PHOTO_SYNC_FTPS_PATH={{ media_ingest_photo_sync_ftps_path | quote }}
+PHOTO_SYNC_FTPS_TRASH={{ media_ingest_photo_sync_ftps_trash | quote }}
+PHOTO_SYNC_FTPS_CA={{ '/etc/media-ingest/ftps-ca.pem' if media_ingest_ftps_ca_src | length > 0 else '' }}
+MEDIA_INGEST_FTPS_CONCURRENCY={{ media_ingest_ftps_concurrency | int }}
+PHOTO_SYNC_TRASH_DAYS={{ media_ingest_photo_sync_trash_days | int }}
+PHOTO_SYNC_MAX_DELETE_FILES={{ media_ingest_photo_sync_max_delete_files | int }}
+PHOTO_SYNC_MAX_DELETE_PCT={{ media_ingest_photo_sync_max_delete_pct }}
+PHOTO_SYNC_MAX_DELETE_GB={{ media_ingest_photo_sync_max_delete_gb }}
+PHOTO_SYNC_DASHBOARD_DIR={{ media_ingest_photo_sync_dashboard_dir | quote }}
+PHOTO_SYNC_DASHBOARD_SIZE={{ media_ingest_photo_sync_dashboard_size | int }}
+PHOTO_SYNC_DASHBOARD_QUALITY={{ media_ingest_photo_sync_dashboard_quality | int }}
+PHOTO_SYNC_UNSORTED_DIR={{ media_ingest_photo_sync_unsorted_dir | quote }}
